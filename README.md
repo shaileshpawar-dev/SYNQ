@@ -268,7 +268,7 @@ different claims and this README says which is which throughout.
 | Vector store: pgvector | ✅ Real — execution-verified against a real Postgres 16 + pgvector via the `pgserver` embedded-Postgres package (see dev-environment note: not re-verifiable on this Windows/Python 3.13 dev machine specifically, `pgserver` has no wheel for it) |
 | Memory store: Postgres | ✅ Real, same verification path/caveat as above |
 | AWS Bedrock swap-in | ⚠️ Real code against boto3's documented request/response shape, unit-tested with a mocked client. Not execution-verified against a live AWS account |
-| Google Gemini swap-in (`LLM_BACKEND=gemini`) | ⚠️ Real code against the current official `google-genai` SDK (v2.20.0 — request/response field names inspected directly off the installed package's types, not guessed; NOT the deprecated `google-generativeai` package), unit-tested with a mocked client. **Not execution-verified against the live Gemini API** — no `GEMINI_API_KEY` was available in this environment |
+| Google Gemini swap-in (`LLM_BACKEND=gemini`) | ✅ **Live-verified**: a real `POST /research` run, in the built Docker image, with a real `GEMINI_API_KEY`, produced a report with `reasoning_model_used = "gemini:gemini-3.6-flash"` and non-zero `cost_usd`. The original default model (`gemini-2.5-flash`) was found live-broken during this verification — deprecated for new API keys, confirmed via a real 404 — and fixed to `gemini-3.6-flash`. Built against the current official `google-genai` SDK (v2.20.0), not the deprecated `google-generativeai` package |
 | Docker / docker-compose | ⚠️ Written, YAML-syntax-validated for real, still not execution-verified as a running stack — no Docker daemon available in this dev environment, and installing one (Docker Desktop needs WSL2 or Hyper-V, neither present, and a reboot) was judged too disruptive to do unattended. `docker build`/`docker compose up` remain genuinely unverified |
 | Terraform / ECS / RDS / ALB+ACM / Autoscaling / Bedrock IAM | ✅ **Real `terraform fmt` + `init` + `validate` passed** — a real terraform 1.15.9 binary (downloaded directly from releases.hashicorp.com; neither Docker nor a system-wide Chocolatey install were available/permitted here), schema-validated against the actual `hashicorp/aws` provider (not just HCL syntax parsing — this catches type errors and invalid attribute references python-hcl2 can't). `terraform fmt` found and fixed real alignment issues. This also now runs for real in CI on every push (`.github/workflows/ci.yml`'s `terraform-validate` job) — the original build sandbox couldn't do this at all (no `registry.terraform.io` reachability to download the provider); this dev machine and GitHub Actions both can. **`terraform plan`/`apply` still deliberately not run** — no AWS credentials are configured, and running `apply` requires explicit authorization this session didn't have |
 | Neo4j (managed) | Deliberately not a Terraform resource — no first-class AWS provider support; Neo4j Aura or self-hosted EC2, documented in `infra/main.tf`, not provisioned |
@@ -284,16 +284,32 @@ is active; `reasoning.model_used` in every report/trace tells you.
 |---|---|---|---|
 | Anthropic (direct) | `anthropic` (default) | `ANTHROPIC_API_KEY` | ✅ Real, used throughout this project's own development |
 | AWS Bedrock | `bedrock` | standard AWS credential resolution + `BEDROCK_MODEL_ID`, `AWS_REGION` | ⚠️ Written against boto3's documented shape, mock-tested only — **not execution-verified**, no AWS account here |
-| Google Gemini | `gemini` | `GEMINI_API_KEY`, optionally `GEMINI_MODEL` | ⚠️ Written against the current official `google-genai` SDK (v2.20.0, **not** the deprecated `google-generativeai` package), mock-tested only — **not execution-verified**, no `GEMINI_API_KEY` here |
+| Google Gemini | `gemini` | `GEMINI_API_KEY`, optionally `GEMINI_MODEL` | ✅ **Live-verified** — real `POST /research` run in the built Docker image produced `reasoning_model_used = "gemini:gemini-3.6-flash"` with non-zero `cost_usd`. Built against the current official `google-genai` SDK (v2.20.0, **not** the deprecated `google-generativeai` package) |
 
-Gemini defaults to `gemini-2.5-flash` — Google's own recommended model
-for fast, cost-effective multi-step/agentic tool-calling workloads —
-if `GEMINI_MODEL` is unset; override for `gemini-2.5-pro` or a newer
-release without touching code. `GeminiLLM.complete()` uses the SDK's
-current interface (`client.models.generate_content(...)` with a
-`GenerateContentConfig` for `system_instruction`/`max_output_tokens`,
-and the response's `.text` convenience property), verified against the
-real installed package's types, not guessed from docs alone.
+Gemini defaults to `gemini-3.6-flash` if `GEMINI_MODEL` is unset;
+override for a different model without touching code.
+`GeminiLLM.complete()` uses the SDK's current interface
+(`client.models.generate_content(...)` with a `GenerateContentConfig`
+for `system_instruction`/`max_output_tokens`, and the response's
+`.text` convenience property), verified against the real installed
+package's types, not guessed from docs alone.
+
+**Incident note**: this default was originally `gemini-2.5-flash`. The
+first live run against a real API key failed — the report correctly
+showed the labeled fallback
+(`reasoning_model_used = "template:deterministic (llm call to
+gemini:gemini-2.5-flash failed)"`), but the *actual* reason was
+invisible: `reasoning.py`'s LLM-failure handler caught the exception
+with no logging at all, so `docker logs` showed nothing beyond the
+generic fallback string. Reproducing the call directly surfaced the
+real error: Google's API returns a 404 for `gemini-2.5-flash` naming
+its replacement directly (`"This model models/gemini-2.5-flash is no
+longer available to new users... use models/gemini-3.6-flash"`). The
+API key itself was valid throughout — this was purely a stale default
+model name, not an auth/config/env-propagation problem. Fixed the
+default and added a `logging.warning(...)` call so any future provider
+failure's real cause is visible in the process's own logs rather than
+requiring code-level reproduction to diagnose.
 
 Whichever backend is selected, if construction fails (missing/invalid
 credentials, unreachable endpoint) `get_llm()` falls back to the
@@ -305,7 +321,7 @@ Run with Gemini once you have a real key:
 ```bash
 export LLM_BACKEND=gemini
 export GEMINI_API_KEY=your-real-key
-export GEMINI_MODEL=gemini-2.5-flash   # optional, this is already the default
+export GEMINI_MODEL=gemini-3.6-flash   # optional, this is already the default
 uvicorn app.api.main:app --reload
 ```
 

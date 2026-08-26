@@ -17,13 +17,15 @@ highest-value swap.
                   (`google-genai`, imported as `from google import
                   genai` — the package that superseded the deprecated
                   `google-generativeai` client), selected via
-                  LLM_BACKEND=gemini. **Not execution-verified against
-                  the live Gemini API** — no GEMINI_API_KEY was
-                  available in this environment. Same honesty pattern
-                  as BedrockLLM: request/response shape verified
-                  against the real installed SDK (v2.20.0) and unit-
-                  tested with a mocked client, the live call itself is
-                  unverified.
+                  LLM_BACKEND=gemini. **Live-execution-verified**: a
+                  real request with a real GEMINI_API_KEY succeeded
+                  both as a direct adapter call and through a full
+                  POST /research run in the built Docker image (see
+                  README "LLM providers"). Ships with GeminiLLM's own
+                  postmortem: the original default model,
+                  "gemini-2.5-flash", turned out to already be
+                  deprecated for new API keys — fixed to
+                  "gemini-3.6-flash" after confirming that one works.
   - StubLLM     : deterministic, zero-dependency fallback so the app
                   still runs end-to-end without any credential set.
 
