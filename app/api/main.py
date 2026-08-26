@@ -30,6 +30,7 @@ from app.adapters.job_store import get_job_store
 from app.adapters.llm import get_llm
 from app.adapters.trace_store import get_trace_store
 from app.api.dashboard import DASHBOARD_HTML
+from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
 from app.core.graph import run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
 
@@ -62,12 +63,11 @@ def _evidence_stance(claim: str, cluster: str, contradictions: list[str]) -> str
     positive/negative-framing markers and its contradiction list) rather
     than inventing a new classification — 'neutral' when neither signal
     fires, not a forced binary."""
-    from app.core.fusion import _NEGATIVE_MARKERS, _POSITIVE_MARKERS, _keywords
-    tokens = set(_keywords(claim))
+    tokens = set(extract_keywords(claim))
     cluster_disputed = any(cluster in c for c in contradictions)
-    if tokens & _NEGATIVE_MARKERS and cluster_disputed:
+    if tokens & NEGATIVE_MARKERS and cluster_disputed:
         return "contradicting"
-    if tokens & _POSITIVE_MARKERS:
+    if tokens & POSITIVE_MARKERS:
         return "supporting"
     return "neutral"
 

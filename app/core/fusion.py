@@ -42,17 +42,23 @@ _STOPWORDS = {
     # topic keywords, not scaffolding, are what should drive clustering.
     "approach", "note", "notes",
 }
-_POSITIVE_MARKERS = {
+# Public (no leading underscore): also imported by reasoning.py and
+# api/main.py for the same positive/negative-framing classification —
+# release-audit fix for what were previously three independent copies
+# of this same set literal (two duplicated here/in reasoning.py, one
+# reaching into this module's "private" names from api/main.py). One
+# definition now; the other two modules import it.
+POSITIVE_MARKERS = {
     "strength", "advantage", "efficient", "scalable", "cheap", "fast", "improves",
     "high", "supports", "robust", "simple", "flexible", "accurate", "precise",
 }
-_NEGATIVE_MARKERS = {
+NEGATIVE_MARKERS = {
     "weakness", "limitation", "expensive", "slow", "brittle", "risk", "fails",
     "poor", "low", "overhead", "costly", "stale", "irrelevant", "difficult", "complex",
 }
 
 
-def _keywords(text: str) -> list[str]:
+def extract_keywords(text: str) -> list[str]:
     words = re.findall(r"[a-zA-Z][a-zA-Z\-]{3,}", text.lower())
     return [w for w in words if w not in _STOPWORDS]
 
@@ -63,7 +69,7 @@ def _cluster_evidence(all_evidence: list[Evidence]) -> dict[str, list[Evidence]]
     evidence item that contains it, until MAX_CLUSTERS clusters exist or
     evidence runs out. Leftovers become 'General / Cross-cutting'."""
     remaining = list(all_evidence)
-    kw_per_evidence = {id(e): set(_keywords(e.claim)) for e in all_evidence}
+    kw_per_evidence = {id(e): set(extract_keywords(e.claim)) for e in all_evidence}
 
     clusters: dict[str, list[Evidence]] = {}
     while remaining and len(clusters) < MAX_CLUSTERS:
@@ -98,8 +104,8 @@ def _cluster_evidence(all_evidence: list[Evidence]) -> dict[str, list[Evidence]]
 
 
 def _contradiction_for_cluster(cluster: str, evs: list[Evidence]) -> str | None:
-    positive = [e for e in evs if set(_keywords(e.claim)) & _POSITIVE_MARKERS]
-    negative = [e for e in evs if set(_keywords(e.claim)) & _NEGATIVE_MARKERS]
+    positive = [e for e in evs if set(extract_keywords(e.claim)) & POSITIVE_MARKERS]
+    negative = [e for e in evs if set(extract_keywords(e.claim)) & NEGATIVE_MARKERS]
     if not (positive and negative):
         return None
     if len({e.source for e in positive} | {e.source for e in negative}) < 2:

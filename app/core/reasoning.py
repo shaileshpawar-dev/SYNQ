@@ -26,6 +26,7 @@ import json
 import re
 
 from app.adapters.llm import LLM
+from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS
 from app.core.models import FusedKnowledge, ReasoningOutput
 
 _SYSTEM_PROMPT = (
@@ -40,16 +41,6 @@ _SYSTEM_PROMPT = (
     '"recommendation": str, "recommendation_rationale": str}'
 )
 
-_POSITIVE_MARKERS = {
-    "strength", "advantage", "efficient", "scalable", "cheap", "fast", "improves",
-    "high", "supports", "robust", "simple", "flexible", "accurate", "precise",
-}
-_NEGATIVE_MARKERS = {
-    "weakness", "limitation", "expensive", "slow", "brittle", "risk", "fails",
-    "poor", "low", "overhead", "costly", "stale", "irrelevant", "difficult", "complex",
-}
-
-
 def _tokens(text: str) -> set[str]:
     return set(re.findall(r"[a-zA-Z\-]+", text.lower()))
 
@@ -58,8 +49,8 @@ def _derive_assessment(evidences: list) -> str:
     """Real, generic derivation of a comparison-row assessment from the
     cluster's own evidence — no hardcoded per-topic lookup table."""
     sources = {e.source for e in evidences}
-    strengths = [e.claim for e in evidences if _tokens(e.claim) & _POSITIVE_MARKERS]
-    limitations = [e.claim for e in evidences if _tokens(e.claim) & _NEGATIVE_MARKERS]
+    strengths = [e.claim for e in evidences if _tokens(e.claim) & POSITIVE_MARKERS]
+    limitations = [e.claim for e in evidences if _tokens(e.claim) & NEGATIVE_MARKERS]
 
     parts = [f"Backed by {len(evidences)} evidence item(s) from {len(sources)} source type(s)."]
     if strengths:
