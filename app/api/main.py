@@ -1,4 +1,6 @@
 """
+SYNQ — Autonomous Multi-Agent Research Engine.
+
 FastAPI layer — the API surface named in the target spec (Phase 4 will
 add Docker/ECS around this same app). Run locally with:
 
@@ -19,10 +21,12 @@ from app.core.graph import run_pipeline
 from app.core.models import PipelineState
 
 app = FastAPI(
-    title="Autonomous AI Research Workspace",
-    description="Multi-agent research pipeline: intent -> plan -> parallel agents -> "
-                 "fusion -> reasoning -> verification -> reflection -> memory -> report.",
-    version="0.2.0",
+    title="SYNQ",
+    description="SYNQ — Autonomous Multi-Agent Research Engine. Coordinates specialized "
+                 "agents, retrieval, a knowledge graph, reasoning, verification, and "
+                 "reflection: intent -> plan -> parallel agents -> fusion -> reasoning -> "
+                 "verification -> reflection -> memory -> report.",
+    version="0.3.0",
 )
 
 
@@ -103,7 +107,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>AI Research Workspace — Observability</title>
+<title>SYNQ — Observability</title>
 <style>
   body { font-family: -apple-system, sans-serif; margin: 2rem; background: #0f1115; color: #e6e6e6; }
   h1 { font-size: 1.3rem; }
@@ -118,7 +122,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-<h1>Autonomous AI Research Workspace — Run Observability</h1>
+<h1>SYNQ — Autonomous Multi-Agent Research Engine — Run Observability</h1>
 <p style="color:#9aa0a6; font-size:0.85rem;">Real data from /runs and /research/&lt;run_id&gt;/trace — click a row for the full node-by-node trace.</p>
 <table id="runs-table">
   <thead><tr><th>Run ID</th><th>Query</th><th>Model</th><th>Verify loops</th><th>Faithfulness</th><th>Confidence</th><th>Cost</th><th>Latency</th></tr></thead>
