@@ -14,17 +14,19 @@ import asyncio
 import os
 import sqlite3
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 import pytest
 from pydantic import BaseModel
 
-from app.agents.specialists import ResearchAgent
+from app.agents.specialists import GitHubAgent, ResearchAgent
 from app.core.hybrid_search import HybridRetriever
 from app.core.models import SubTask
 from app.tools.base import Tool, ToolError, ToolErrorCategory, ToolSafety
 from app.tools.calculator import CalculatorTool
+from app.tools.github_search import GitHubSearchTool
 from app.tools.python_exec import PythonExecuteTool
 from app.tools.registry import ToolRegistry
 from app.tools.sql_exec import SQLExecuteTool
@@ -279,3 +281,68 @@ def test_full_pipeline_populates_tool_calls_on_state():
     assert "documentation_search" in tool_names
     assert "graph_search" in tool_names
     assert all(c.run_id == state.run_id for c in state.tool_calls)
+
+
+# ---------------------------------------------------------------------------
+# GitHubSearchTool / GitHubAgent — release-audit gap fix: ArxivAgent and
+# WebSearchAgent both had mocked-response + failure-degradation tests from
+# the start; GitHubAgent never did, despite being structurally identical
+# (a network tool call wrapped by an agent that degrades gracefully on
+# ToolError). Mirrors that existing pattern exactly.
+# ---------------------------------------------------------------------------
+
+def _mock_github_response(items):
+    class MockResp:
+        status_code = 200
+        def json(self):
+            return {"items": items}
+    return MockResp()
+
+
+def test_github_search_tool_parses_real_response_shape():
+    items = [{"full_name": "acme/vectordb", "html_url": "https://github.com/acme/vectordb",
+              "stargazers_count": 1200, "description": "A fast vector database"}]
+    with patch("requests.get", return_value=_mock_github_response(items)):
+        out = asyncio.run(GitHubSearchTool().run({"query": "vector database", "per_page": 4}))
+    assert len(out.repos) == 1
+    assert out.repos[0].full_name == "acme/vectordb"
+    assert out.repos[0].stars == 1200
+
+
+def test_github_search_tool_raises_tool_error_on_network_failure():
+    with patch("requests.get", side_effect=ConnectionError("network unreachable")):
+        with pytest.raises(ToolError) as exc_info:
+            asyncio.run(GitHubSearchTool().run({"query": "vector database"}))
+    assert exc_info.value.category == ToolErrorCategory.EXECUTION_ERROR
+
+
+def test_github_agent_parses_mocked_response():
+    registry = ToolRegistry()
+    registry.register(GitHubSearchTool())
+    items = [{"full_name": "acme/vectordb", "html_url": "https://github.com/acme/vectordb",
+              "stargazers_count": 1200, "description": "A fast vector database"}]
+
+    with patch("requests.get", return_value=_mock_github_response(items)):
+        agent = GitHubAgent()
+        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="github_agent"),
+                                        "vector database", registry, "test_run"))
+
+    assert result.success
+    assert len(result.evidence) == 1
+    assert "acme/vectordb" in result.evidence[0].claim
+    assert result.evidence[0].source == "github_api"
+    assert result.evidence[0].confidence == 0.8  # > 500 stars
+
+
+def test_github_agent_degrades_gracefully_on_tool_failure():
+    registry = ToolRegistry()
+    registry.register(GitHubSearchTool())
+
+    with patch("requests.get", side_effect=ConnectionError("network unreachable")):
+        agent = GitHubAgent()
+        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="github_agent"),
+                                        "vector database", registry, "test_run"))
+
+    assert result.success  # graceful degrade at the agent level, not a hard failure
+    assert result.evidence == []
+    assert any(c.tool_name == "github_search" and not c.success for c in registry.call_log)
