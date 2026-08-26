@@ -129,6 +129,29 @@ class EvalScores(BaseModel):
     cost_usd: float | None = None
 
 
+class SemanticMemory(BaseModel):
+    """
+    SYNQ Phase 3 — one piece of durable, reusable knowledge distilled
+    from a completed run's fused evidence clusters, not a raw session
+    transcript or chain-of-thought. `memory_id` is deterministic from
+    (user_id, concept) so re-encountering the same concept in a later
+    run merges into the existing record (see MemoryStore.upsert_
+    semantic_memory) instead of duplicating it.
+    """
+    memory_id: str
+    user_id: str
+    concept: str                                      # e.g. a fused-evidence cluster label, "Vector / Index"
+    statement: str                                     # the distilled, reusable finding itself
+    domain: str = ""                                   # the intent type this was learned under, e.g. "comparison"
+    source_run_ids: list[str] = Field(default_factory=list)
+    confidence: float = 0.0
+    provenance: list[str] = Field(default_factory=list)         # evidence `source` values that support this
+    related_concepts: list[str] = Field(default_factory=list)   # other concepts seen alongside this one
+    support_count: int = 1                              # how many runs have reinforced this memory
+    created_at: str = Field(default_factory=_now)
+    updated_at: str = Field(default_factory=_now)
+
+
 class PipelineState(BaseModel):
     """
     The single object threaded through every LangGraph node.
@@ -144,6 +167,8 @@ class PipelineState(BaseModel):
     plan: ResearchPlan | None = None
     agent_results: list[AgentResult] = Field(default_factory=list)
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    retrieved_memories: list[SemanticMemory] = Field(default_factory=list)
+    semantic_memories_consolidated: int = 0
     fused_knowledge: FusedKnowledge | None = None
     reasoning: ReasoningOutput | None = None
     reasoning_strategy: str = "direct"  # "direct" | "tree_of_thoughts+debate" — observability, not hidden chain-of-thought
