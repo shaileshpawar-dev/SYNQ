@@ -39,7 +39,7 @@ deterministic template so the whole pipeline still works end-to-end —
 check `reasoning_model_used` in the response (`template:deterministic`
 vs `claude:claude-sonnet-5`) to see which path ran.
 
-Run tests: `pytest tests/ -v` (110/112 passing, 2 skipped without
+Run tests: `pytest tests/ -v` (124/126 passing, 2 skipped without
 `pgserver`/`terraform` on `PATH` — see "Dev environment notes" below;
 no external services required either way).
 
@@ -85,8 +85,8 @@ Storage backends are pluggable at every layer (env-var selected):
 FAISS↔PgVectorStore, SQLite↔PostgresMemoryStore (both pgvector/Postgres
 paths execution-verified in `tests/test_phase4.py` against a real
 embedded Postgres — see dev-environment note below), NetworkX↔Neo4jGraphStore
-(Neo4j path unverified), and Claude-direct↔Bedrock for reasoning
-(Bedrock path unverified).
+(Neo4j path unverified), and Claude-direct↔Bedrock↔Gemini for reasoning
+(Bedrock and Gemini paths unverified — see "LLM providers" below).
 
 ## What changed to get here (SYNQ rename + generalization)
 
@@ -268,10 +268,46 @@ different claims and this README says which is which throughout.
 | Vector store: pgvector | ✅ Real — execution-verified against a real Postgres 16 + pgvector via the `pgserver` embedded-Postgres package (see dev-environment note: not re-verifiable on this Windows/Python 3.13 dev machine specifically, `pgserver` has no wheel for it) |
 | Memory store: Postgres | ✅ Real, same verification path/caveat as above |
 | AWS Bedrock swap-in | ⚠️ Real code against boto3's documented request/response shape, unit-tested with a mocked client. Not execution-verified against a live AWS account |
+| Google Gemini swap-in (`LLM_BACKEND=gemini`) | ⚠️ Real code against the current official `google-genai` SDK (v2.20.0 — request/response field names inspected directly off the installed package's types, not guessed; NOT the deprecated `google-generativeai` package), unit-tested with a mocked client. **Not execution-verified against the live Gemini API** — no `GEMINI_API_KEY` was available in this environment |
 | Docker / docker-compose | ⚠️ Written, YAML-syntax-validated for real, still not execution-verified as a running stack — no Docker daemon available in this dev environment, and installing one (Docker Desktop needs WSL2 or Hyper-V, neither present, and a reboot) was judged too disruptive to do unattended. `docker build`/`docker compose up` remain genuinely unverified |
 | Terraform / ECS / RDS / ALB+ACM / Autoscaling / Bedrock IAM | ✅ **Real `terraform fmt` + `init` + `validate` passed** — a real terraform 1.15.9 binary (downloaded directly from releases.hashicorp.com; neither Docker nor a system-wide Chocolatey install were available/permitted here), schema-validated against the actual `hashicorp/aws` provider (not just HCL syntax parsing — this catches type errors and invalid attribute references python-hcl2 can't). `terraform fmt` found and fixed real alignment issues. This also now runs for real in CI on every push (`.github/workflows/ci.yml`'s `terraform-validate` job) — the original build sandbox couldn't do this at all (no `registry.terraform.io` reachability to download the provider); this dev machine and GitHub Actions both can. **`terraform plan`/`apply` still deliberately not run** — no AWS credentials are configured, and running `apply` requires explicit authorization this session didn't have |
 | Neo4j (managed) | Deliberately not a Terraform resource — no first-class AWS provider support; Neo4j Aura or self-hosted EC2, documented in `infra/main.tf`, not provisioned |
 | CI (GitHub Actions) | ✅ Test/lint/docker-build/terraform-validate jobs run for real once pushed. Manual-only `deploy` job — correctly written but will fail until AWS OIDC + Terraform secrets are configured |
+
+## LLM providers
+
+Three real provider implementations behind the same `LLM` interface
+(`app/adapters/llm.py`) — reasoning code never knows or cares which one
+is active; `reasoning.model_used` in every report/trace tells you.
+
+| Provider | `LLM_BACKEND` | Required env | Verification status |
+|---|---|---|---|
+| Anthropic (direct) | `anthropic` (default) | `ANTHROPIC_API_KEY` | ✅ Real, used throughout this project's own development |
+| AWS Bedrock | `bedrock` | standard AWS credential resolution + `BEDROCK_MODEL_ID`, `AWS_REGION` | ⚠️ Written against boto3's documented shape, mock-tested only — **not execution-verified**, no AWS account here |
+| Google Gemini | `gemini` | `GEMINI_API_KEY`, optionally `GEMINI_MODEL` | ⚠️ Written against the current official `google-genai` SDK (v2.20.0, **not** the deprecated `google-generativeai` package), mock-tested only — **not execution-verified**, no `GEMINI_API_KEY` here |
+
+Gemini defaults to `gemini-2.5-flash` — Google's own recommended model
+for fast, cost-effective multi-step/agentic tool-calling workloads —
+if `GEMINI_MODEL` is unset; override for `gemini-2.5-pro` or a newer
+release without touching code. `GeminiLLM.complete()` uses the SDK's
+current interface (`client.models.generate_content(...)` with a
+`GenerateContentConfig` for `system_instruction`/`max_output_tokens`,
+and the response's `.text` convenience property), verified against the
+real installed package's types, not guessed from docs alone.
+
+Whichever backend is selected, if construction fails (missing/invalid
+credentials, unreachable endpoint) `get_llm()` falls back to the
+labeled `StubLLM` rather than crashing the pipeline — same behavior
+for all three providers, unchanged by adding Gemini.
+
+Run with Gemini once you have a real key:
+
+```bash
+export LLM_BACKEND=gemini
+export GEMINI_API_KEY=your-real-key
+export GEMINI_MODEL=gemini-2.5-flash   # optional, this is already the default
+uvicorn app.api.main:app --reload
+```
 
 ## Dev environment notes
 
@@ -400,7 +436,7 @@ Tracked honestly rather than left implicit:
 app/
   core/       # models, LangGraph graph, pipeline stages (intent, planner, hybrid_search, reranker, multihop, fusion, reasoning, tree_of_thoughts, verification, reflection, evaluation, report)
   agents/     # specialist agents (research, knowledge, github, math, graphrag, arxiv, websearch)
-  adapters/   # pluggable LLM (Claude/Bedrock/stub) / vector store (FAISS/pgvector) / graph store (NetworkX/Neo4j) / memory store (SQLite/Postgres) / trace store / job store (async run lifecycle)
+  adapters/   # pluggable LLM (Claude/Bedrock/Gemini/stub) / vector store (FAISS/pgvector) / graph store (NetworkX/Neo4j) / memory store (SQLite/Postgres) / trace store / job store (async run lifecycle)
   tools/      # Tool registry: calculator, python_execute, sql_execute, vector_search, documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
 tests/        # pytest suite — includes real (embedded) Postgres+pgvector integration tests (platform-dependent, see dev-environment note) and real HCL/YAML syntax validation, no Docker/cloud services required
