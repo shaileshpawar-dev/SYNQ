@@ -1,0 +1,111 @@
+"""
+Trace store — Phase 3 observability layer.
+
+Persists one row per pipeline run with everything the target spec's
+observability dashboard needs: node-by-node latency (the "agent graph"
++ latency), which agents ran and their tool-call outcomes, token usage
+and cost, and the reasoning/verification trace. Real data captured
+during the actual run — nothing here is synthesized after the fact.
+
+Same local-SQLite-now / Postgres-later pattern as memory_store.py.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from app.core.models import PipelineState
+
+
+class TraceStore:
+    def __init__(self, db_path: str = "data/traces.db"):
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._db_path = db_path
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS traces (
+                    run_id TEXT PRIMARY KEY,
+                    query TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    node_timings_ms TEXT NOT NULL,
+                    agent_calls TEXT NOT NULL,
+                    verification_loops INTEGER NOT NULL,
+                    reasoning_model_used TEXT,
+                    faithfulness REAL,
+                    hallucination_rate REAL,
+                    citation_accuracy REAL,
+                    confidence REAL,
+                    cost_usd REAL,
+                    total_latency_ms INTEGER
+                )
+                """
+            )
+            conn.commit()
+
+    def record(self, state: PipelineState) -> None:
+        agent_calls = [
+            {
+                "agent": r.agent_name,
+                "task_id": r.task_id,
+                "success": r.success,
+                "evidence_count": len(r.evidence),
+                "latency_ms": r.latency_ms,
+                "error": r.error,
+            }
+            for r in state.agent_results
+        ]
+        eval_scores = state.eval_scores
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO traces "
+                "(run_id, query, started_at, finished_at, node_timings_ms, agent_calls, "
+                "verification_loops, reasoning_model_used, faithfulness, hallucination_rate, "
+                "citation_accuracy, confidence, cost_usd, total_latency_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    state.run_id, state.query, state.started_at, state.finished_at,
+                    json.dumps(state.node_timings_ms), json.dumps(agent_calls),
+                    state.verification_loops,
+                    state.reasoning.model_used if state.reasoning else None,
+                    eval_scores.faithfulness if eval_scores else None,
+                    eval_scores.hallucination_rate if eval_scores else None,
+                    eval_scores.citation_accuracy if eval_scores else None,
+                    state.reflection.final_confidence if state.reflection else None,
+                    eval_scores.cost_usd if eval_scores else None,
+                    eval_scores.latency_ms if eval_scores else None,
+                ),
+            )
+            conn.commit()
+
+    def get(self, run_id: str) -> dict | None:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM traces WHERE run_id = ?", (run_id,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["node_timings_ms"] = json.loads(d["node_timings_ms"])
+            d["agent_calls"] = json.loads(d["agent_calls"])
+            return d
+
+    def list_recent(self, limit: int = 20) -> list[dict]:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT run_id, query, started_at, finished_at, verification_loops, "
+                "reasoning_model_used, faithfulness, confidence, cost_usd, total_latency_ms "
+                "FROM traces ORDER BY started_at DESC LIMIT ?", (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+
+def get_trace_store() -> TraceStore:
+    return TraceStore()

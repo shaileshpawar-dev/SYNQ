@@ -1,0 +1,139 @@
+"""
+Typed state contracts shared by every node in the LangGraph pipeline
+and by the FastAPI response models.
+
+These replace the dataclasses in the original prototype 1:1, but as
+Pydantic models so LangGraph can validate/serialize state at every
+node transition and FastAPI can reuse the same types for responses.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from enum import Enum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _id() -> str:
+    return uuid.uuid4().hex[:10]
+
+
+class IntentType(str, Enum):
+    RESEARCH = "research"
+    COMPARISON = "comparison"
+    CODING = "coding"
+    MATH = "math"
+    LITERATURE_REVIEW = "literature_review"
+    GENERAL_QA = "general_qa"
+
+
+class Intent(BaseModel):
+    raw_query: str
+    primary_type: IntentType
+    secondary_types: list[IntentType] = Field(default_factory=list)
+    entities: list[str] = Field(default_factory=list)
+    requires_recommendation: bool = False
+    confidence: float = 0.0
+
+
+class SubTask(BaseModel):
+    id: str
+    description: str
+    assigned_agent: str
+    depends_on: list[str] = Field(default_factory=list)
+    status: str = "pending"  # pending -> running -> done -> failed
+
+
+class ResearchPlan(BaseModel):
+    goal: str
+    subtasks: list[SubTask]
+
+
+class Evidence(BaseModel):
+    claim: str
+    source: str  # "vector_store" | "github_api" | "knowledge_base" | ...
+    source_detail: str
+    confidence: float = 0.7
+    agent: str = ""
+
+
+class AgentResult(BaseModel):
+    agent_name: str
+    task_id: str
+    success: bool
+    evidence: list[Evidence] = Field(default_factory=list)
+    raw_notes: str = ""
+    latency_ms: int = 0
+    error: str | None = None
+
+
+class FusedKnowledge(BaseModel):
+    topic: str
+    clusters: dict[str, list[Evidence]] = Field(default_factory=dict)
+    agreements: list[str] = Field(default_factory=list)
+    contradictions: list[str] = Field(default_factory=list)
+
+
+class ReasoningOutput(BaseModel):
+    comparison_table: list[dict[str, str]] = Field(default_factory=list)
+    claims: list[str] = Field(default_factory=list)
+    recommendation: str = ""
+    recommendation_rationale: str = ""
+    model_used: str = ""  # which LLM/adapter actually produced this
+
+
+class VerificationResult(BaseModel):
+    all_claims_supported: bool
+    unsupported_claims: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class ReflectionResult(BaseModel):
+    improvements_made: list[str] = Field(default_factory=list)
+    remaining_gaps: list[str] = Field(default_factory=list)
+    final_confidence: float = 0.0
+
+
+class EvalScores(BaseModel):
+    """Phase 3 — real scores computed from this run's own pipeline state."""
+    faithfulness: float | None = None
+    hallucination_rate: float | None = None
+    citation_accuracy: float | None = None
+    latency_ms: int | None = None
+    cost_usd: float | None = None
+
+
+class PipelineState(BaseModel):
+    """
+    The single object threaded through every LangGraph node.
+    LangGraph nodes receive this, return a partial update dict, and the
+    graph merges it back in (see graph.py).
+    """
+    run_id: str = Field(default_factory=_id)
+    started_at: str = Field(default_factory=_now)
+    query: str = ""
+    user_id: str = "anonymous"
+
+    intent: Intent | None = None
+    plan: ResearchPlan | None = None
+    agent_results: list[AgentResult] = Field(default_factory=list)
+    fused_knowledge: FusedKnowledge | None = None
+    reasoning: ReasoningOutput | None = None
+    verification: VerificationResult | None = None
+    reflection: ReflectionResult | None = None
+    verification_loops: int = 0
+    node_timings_ms: dict[str, int] = Field(default_factory=dict)
+    llm_usage: dict | None = None
+    eval_scores: EvalScores | None = None
+
+    final_report_markdown: str = ""
+    finished_at: str | None = None
+    error: str | None = None
+
+    model_config = ConfigDict(use_enum_values=False)

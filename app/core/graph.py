@@ -1,0 +1,237 @@
+"""
+The pipeline as a real LangGraph StateGraph.
+
+This replaces the original prototype's hand-rolled orchestrator.py with
+an actual LangGraph graph — the framework named in the target spec.
+Each pipeline stage is a graph node operating on PipelineState; agents
+still run genuinely concurrently inside the `run_agents` node via
+asyncio.gather (LangGraph doesn't force serial fan-out, this keeps
+real concurrency); verification failure genuinely routes back to
+`run_agents` via a conditional edge, up to `max_verification_loops`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import os
+import time
+from datetime import datetime, timezone
+
+from langgraph.graph import END, StateGraph
+
+from app.adapters.graph_store import get_graph_store
+from app.adapters.llm import get_llm
+from app.adapters.memory_store import get_memory_store
+from app.adapters.trace_store import get_trace_store
+from app.adapters.vector_store import get_vector_store
+from app.agents.specialists import (
+    ArxivAgent,
+    BenchmarkMathAgent,
+    GitHubAgent,
+    GraphRAGAgent,
+    KnowledgeAgent,
+    ResearchAgent,
+    WebSearchAgent,
+)
+from app.core import (
+    evaluation,
+    fusion,
+    intent_analyzer,
+    planner,
+    reasoning,
+    reflection,
+    report,
+    verification,
+)
+from app.core.hybrid_search import HybridRetriever
+from app.core.models import AgentResult, PipelineState
+from app.core.seed_corpus import SEED_DOCS
+
+MAX_VERIFICATION_LOOPS = int(os.environ.get("MAX_VERIFICATION_LOOPS", "2"))
+
+
+def timed_node(name: str):
+    """Wraps a node fn to record real wall-clock duration into
+    state.node_timings_ms — the per-node latency observability data."""
+    def decorator(fn):
+        @functools.wraps(fn)
+        def wrapper(state: PipelineState) -> dict:
+            start = time.time()
+            result = fn(state)
+            duration_ms = int((time.time() - start) * 1000)
+            timings = {**state.node_timings_ms, name: duration_ms}
+            return {**result, "node_timings_ms": timings}
+        return wrapper
+    return decorator
+
+
+def _ensure_corpus_seeded(store, graph) -> None:
+    # Idempotent-ish for the demo: only seed if the store looks empty.
+    if not store.search("memory", k=1):
+        for doc in SEED_DOCS:
+            store.add(doc["id"], doc["text"], {"title": doc["title"], "source_type": doc["source_type"]})
+            graph.add_doc(doc["id"], doc["title"], doc["text"], doc["source_type"])
+        store.persist()
+
+
+def node_intent(state: PipelineState) -> dict:
+    intent = intent_analyzer.analyze(state.query)
+    return {"intent": intent}
+node_intent = timed_node("intent")(node_intent)
+
+
+def node_plan(state: PipelineState) -> dict:
+    memory = get_memory_store()
+    hints = memory.similar_past_queries(state.user_id, state.intent.primary_type.value)
+    profile = memory.get_semantic_profile(state.user_id)  # long-term/semantic tier read
+    context_parts = []
+    if hints:
+        context_parts.append(f"{len(hints)} similar past quer{'y' if len(hints)==1 else 'ies'} found")
+    if profile.get("dominant_intent"):
+        context_parts.append(f"user's dominant intent historically: {profile['dominant_intent']}")
+    plan = planner.build_plan(state.intent, memory_context="; ".join(context_parts))
+    return {"plan": plan}
+node_plan = timed_node("plan")(node_plan)
+
+
+def node_run_agents(state: PipelineState) -> dict:
+    store = get_vector_store()
+    graph_store = get_graph_store()
+    _ensure_corpus_seeded(store, graph_store)
+    retriever = HybridRetriever(store, store.all_docs())
+
+    agents = {
+        "research_agent": ResearchAgent(retriever),
+        "knowledge_agent": KnowledgeAgent(retriever),
+        "github_agent": GitHubAgent(),
+        "math_agent": BenchmarkMathAgent(),
+        "graphrag_agent": GraphRAGAgent(graph_store),
+        "arxiv_agent": ArxivAgent(),
+        "websearch_agent": WebSearchAgent(),
+    }
+    gather_tasks = [t for t in state.plan.subtasks if t.assigned_agent in agents]
+
+    async def _run_all():
+        return await asyncio.gather(*[
+            agents[t.assigned_agent].run(t, state.query) for t in gather_tasks
+        ])
+
+    results: list[AgentResult] = asyncio.run(_run_all())
+    return {"agent_results": state.agent_results + results}
+node_run_agents = timed_node("run_agents")(node_run_agents)
+
+
+def node_fuse(state: PipelineState) -> dict:
+    fused = fusion.fuse(state.query, state.agent_results)
+    return {"fused_knowledge": fused}
+node_fuse = timed_node("fuse")(node_fuse)
+
+
+def node_reason(state: PipelineState) -> dict:
+    llm = get_llm()
+    out = reasoning.reason(state.fused_knowledge, state.intent.requires_recommendation, llm)
+    return {"reasoning": out, "llm_usage": llm.last_usage}
+node_reason = timed_node("reason")(node_reason)
+
+
+def node_verify(state: PipelineState) -> dict:
+    result = verification.verify(state.reasoning, state.fused_knowledge)
+    return {"verification": result}
+node_verify = timed_node("verify")(node_verify)
+
+
+def route_after_verify(state: PipelineState) -> str:
+    if state.verification.all_claims_supported:
+        return "reflect"
+    if state.verification_loops >= MAX_VERIFICATION_LOOPS:
+        return "reflect"  # give up gracefully, reflection will flag the gap
+    return "retry"
+
+
+def node_bump_loop(state: PipelineState) -> dict:
+    return {"verification_loops": state.verification_loops + 1}
+node_bump_loop = timed_node("bump_loop")(node_bump_loop)
+
+
+def node_reflect(state: PipelineState) -> dict:
+    result = reflection.reflect(
+        state.reasoning, state.fused_knowledge, state.verification.all_claims_supported
+    )
+    return {"reflection": result}
+node_reflect = timed_node("reflect")(node_reflect)
+
+
+def node_memory(state: PipelineState) -> dict:
+    store = get_memory_store()
+    store.record(state.run_id, state.user_id, state.query,
+                 state.intent.primary_type.value, state.intent.confidence)
+    store.consolidate(state.user_id)  # episodic -> semantic/long-term consolidation
+    return {}
+node_memory = timed_node("memory")(node_memory)
+
+
+def node_report(state: PipelineState) -> dict:
+    md = report.build_report(
+        state.run_id, state.query, state.verification_loops,
+        state.fused_knowledge, state.reasoning, state.verification, state.reflection,
+    )
+    total_latency_ms = sum(state.node_timings_ms.values())
+    eval_scores = evaluation.evaluate(
+        state.reasoning, state.fused_knowledge, state.reasoning.model_used,
+        state.llm_usage, total_latency_ms,
+    )
+    updated = {
+        "final_report_markdown": md,
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+        "eval_scores": eval_scores,
+    }
+    return updated
+node_report = timed_node("report")(node_report)
+
+
+def build_graph():
+    g = StateGraph(PipelineState)
+    g.add_node("intent", node_intent)
+    g.add_node("plan", node_plan)
+    g.add_node("run_agents", node_run_agents)
+    g.add_node("fuse", node_fuse)
+    g.add_node("reason", node_reason)
+    g.add_node("verify", node_verify)
+    g.add_node("bump_loop", node_bump_loop)
+    g.add_node("reflect", node_reflect)
+    g.add_node("memory", node_memory)
+    g.add_node("report", node_report)
+
+    g.set_entry_point("intent")
+    g.add_edge("intent", "plan")
+    g.add_edge("plan", "run_agents")
+    g.add_edge("run_agents", "fuse")
+    g.add_edge("fuse", "reason")
+    g.add_edge("reason", "verify")
+    g.add_conditional_edges("verify", route_after_verify, {"retry": "bump_loop", "reflect": "reflect"})
+    g.add_edge("bump_loop", "run_agents")  # real feedback loop back to agents
+    g.add_edge("reflect", "memory")
+    g.add_edge("memory", "report")
+    g.add_edge("report", END)
+
+    return g.compile()
+
+
+_GRAPH = None
+
+
+def get_graph():
+    global _GRAPH
+    if _GRAPH is None:
+        _GRAPH = build_graph()
+    return _GRAPH
+
+
+def run_pipeline(query: str, user_id: str = "anonymous") -> PipelineState:
+    graph = get_graph()
+    initial = PipelineState(query=query, user_id=user_id)
+    final_state_dict = graph.invoke(initial)
+    final_state = PipelineState.model_validate(final_state_dict)
+    get_trace_store().record(final_state)  # observability persistence
+    return final_state

@@ -1,0 +1,150 @@
+import os
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.adapters.trace_store import TraceStore
+from app.agents.specialists import ArxivAgent
+from app.core import evaluation
+from app.core.graph import run_pipeline
+from app.core.models import Evidence, FusedKnowledge, ReasoningOutput, SubTask
+
+
+@pytest.fixture(autouse=True)
+def _isolated_data_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    yield
+
+
+def _fused_with_evidence():
+    ev = Evidence(claim="Vector memory scales well and is cheap to run.",
+                   source="curated_paper_corpus", source_detail="doc1", agent="research_agent")
+    return FusedKnowledge(
+        topic="memory architectures",
+        clusters={"Retrieval-Augmented (Vector) Memory": [ev]},
+        agreements=["corroborated by 2 sources"],
+        contradictions=[],
+    )
+
+
+def test_faithfulness_scores_grounded_claims_high():
+    fused = _fused_with_evidence()
+    reasoning = ReasoningOutput(
+        claims=["Vector memory scales well and is cheap to run."],
+        comparison_table=[{"architecture": "Retrieval-Augmented (Vector) Memory"}],
+    )
+    faithfulness, hallucination = evaluation.compute_faithfulness(reasoning, fused)
+    assert faithfulness == 1.0
+    assert hallucination == 0.0
+
+
+def test_faithfulness_scores_ungrounded_claims_low():
+    fused = _fused_with_evidence()
+    reasoning = ReasoningOutput(claims=["Quantum teleportation solves agent memory entirely."])
+    faithfulness, hallucination = evaluation.compute_faithfulness(reasoning, fused)
+    assert faithfulness == 0.0
+    assert hallucination == 1.0
+
+
+def test_citation_accuracy_flags_invented_architecture():
+    fused = _fused_with_evidence()
+    reasoning = ReasoningOutput(comparison_table=[
+        {"architecture": "Retrieval-Augmented (Vector) Memory"},
+        {"architecture": "Completely Made Up Architecture"},
+    ])
+    acc = evaluation.compute_citation_accuracy(reasoning, fused)
+    assert acc == 0.5
+
+
+def test_cost_zero_for_stub_usage():
+    assert evaluation.compute_cost_usd("stub:deterministic", {"input_tokens": 0, "output_tokens": 0}) == 0.0
+
+
+def test_cost_computed_for_real_usage():
+    cost = evaluation.compute_cost_usd("claude:claude-sonnet-5", {"input_tokens": 1_000_000, "output_tokens": 1_000_000})
+    assert cost == pytest.approx(2.00 + 10.00, rel=1e-3)
+
+
+def test_trace_store_records_and_retrieves(tmp_path):
+    store = TraceStore(db_path=str(tmp_path / "traces.db"))
+    state = run_pipeline("Compare memory architectures for agents")
+    store.record(state)
+
+    trace = store.get(state.run_id)
+    assert trace is not None
+    assert trace["query"] == "Compare memory architectures for agents"
+    assert "run_agents" in trace["node_timings_ms"]
+    assert len(trace["agent_calls"]) >= 5
+
+    recent = store.list_recent()
+    assert any(r["run_id"] == state.run_id for r in recent)
+
+
+def test_arxiv_agent_parses_mocked_response():
+    mock_xml = """<?xml version="1.0"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>http://arxiv.org/abs/1234.5678</id>
+        <title>A Paper About Agent Memory</title>
+        <summary>This paper studies memory in autonomous agents.</summary>
+      </entry>
+    </feed>"""
+
+    class MockResp:
+        status_code = 200
+        text = mock_xml
+
+    with patch("requests.get", return_value=MockResp()):
+        agent = ArxivAgent()
+        import asyncio
+        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="arxiv_agent"), "agent memory"))
+
+    assert result.success
+    assert len(result.evidence) == 1
+    assert "A Paper About Agent Memory" in result.evidence[0].claim
+    assert result.evidence[0].source == "arxiv_api"
+
+
+def test_arxiv_agent_degrades_gracefully_on_failure():
+    with patch("requests.get", side_effect=ConnectionError("network unreachable")):
+        agent = ArxivAgent()
+        import asyncio
+        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="arxiv_agent"), "agent memory"))
+
+    assert result.success  # graceful degrade, not a hard failure
+    assert result.evidence == []
+
+
+def test_full_pipeline_populates_eval_scores_and_timings():
+    state = run_pipeline("Compare memory architectures and recommend one")
+    assert state.eval_scores is not None
+    assert state.eval_scores.faithfulness is not None
+    assert state.eval_scores.cost_usd == 0.0  # stub LLM, no key configured
+    assert set(state.node_timings_ms.keys()) >= {"intent", "plan", "run_agents", "fuse", "reason", "verify", "reflect", "memory", "report"}
+
+
+def test_api_trace_endpoints():
+    from app.api.main import app
+    client = TestClient(app)
+
+    resp = client.post("/research", json={"query": "Compare memory architectures for agents"})
+    run_id = resp.json()["run_id"]
+
+    trace = client.get(f"/research/{run_id}/trace")
+    assert trace.status_code == 200
+    assert trace.json()["run_id"] == run_id
+
+    missing = client.get("/research/nonexistent/trace")
+    assert missing.status_code == 404
+
+    runs = client.get("/runs")
+    assert runs.status_code == 200
+    assert isinstance(runs.json(), list)
+
+    dashboard = client.get("/dashboard")
+    assert dashboard.status_code == 200
+    assert "text/html" in dashboard.headers["content-type"]

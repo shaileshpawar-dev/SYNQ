@@ -1,0 +1,16 @@
+-r requirements.txt
+pytest>=8.0
+pytest-asyncio>=0.24
+ruff>=0.6
+httpx>=0.27
+
+# Embedded Postgres 16 + pgvector extension for real (non-mocked)
+# integration testing of PgVectorStore/PostgresMemoryStore without a
+# Docker daemon or root access — see tests/test_phase4.py.
+pgserver>=0.1.4
+
+# Real (if partial) syntax validation of infra/main.tf and
+# docker-compose.yml without needing the terraform/docker binaries —
+# see tests/test_phase5.py.
+python-hcl2>=8.0
+pyyaml>=6.0

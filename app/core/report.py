@@ -1,0 +1,90 @@
+"""Step 11 — Final Report. Ported from the original prototype."""
+
+from __future__ import annotations
+
+from app.core.models import (
+    FusedKnowledge,
+    ReasoningOutput,
+    ReflectionResult,
+    VerificationResult,
+)
+
+
+def build_report(run_id: str, query: str, verification_loops: int, fused: FusedKnowledge,
+                  reasoning: ReasoningOutput, verification: VerificationResult,
+                  reflection: ReflectionResult) -> str:
+    lines: list[str] = []
+    lines.append(f"# Research Report: {query}\n")
+    lines.append(f"*Run ID: {run_id} · Verification loops: {verification_loops} · "
+                 f"Confidence: {reflection.final_confidence} · Reasoning model: {reasoning.model_used}*\n")
+
+    lines.append("## Executive Summary\n")
+    if reasoning.recommendation:
+        lines.append(f"**Recommendation:** {reasoning.recommendation}\n")
+    lines.append(
+        f"Evidence was gathered from {len(set(e.source for evs in fused.clusters.values() for e in evs))} "
+        f"distinct source types across {sum(len(v) for v in fused.clusters.values())} individual pieces of "
+        f"evidence, covering {len([c for c in fused.clusters if c != 'General / Cross-cutting'])} candidate "
+        "architectures.\n"
+    )
+
+    lines.append("## Comparison Table\n")
+    lines.append("| Architecture | Evidence Count | Key Point | Enterprise Fit |")
+    lines.append("|---|---|---|---|")
+    for row in reasoning.comparison_table:
+        lines.append(f"| {row.get('architecture','')} | {row.get('evidence_count','')} | "
+                     f"{row.get('key_point','')} | {row.get('enterprise_fit','')} |")
+    lines.append("")
+
+    if reasoning.recommendation:
+        lines.append("## Recommendation Rationale\n")
+        lines.append(reasoning.recommendation_rationale + "\n")
+
+    if fused.agreements:
+        lines.append("## Cross-Source Agreement\n")
+        for a in fused.agreements:
+            lines.append(f"- {a}")
+        lines.append("")
+
+    if fused.contradictions:
+        lines.append("## Contradictions Found & Reconciled\n")
+        for c in fused.contradictions:
+            lines.append(f"- {c}")
+        lines.append("")
+
+    lines.append("## Evidence Detail\n")
+    for cluster, evs in fused.clusters.items():
+        lines.append(f"### {cluster}")
+        for e in evs:
+            lines.append(f"- {e.claim}  \n  *Source: {e.source} — {e.source_detail} (confidence {e.confidence})*")
+        lines.append("")
+
+    lines.append("## Verification\n")
+    lines.append(f"- All claims grounded in evidence: **{verification.all_claims_supported}**")
+    if verification.unsupported_claims:
+        lines.append("- Unsupported claims flagged:")
+        for c in verification.unsupported_claims:
+            lines.append(f"  - {c}")
+    lines.append(f"- {verification.notes}\n")
+
+    lines.append("## Reflection\n")
+    lines.append("**Improvements confirmed:**")
+    for i in reflection.improvements_made:
+        lines.append(f"- {i}")
+    if reflection.remaining_gaps:
+        lines.append("\n**Remaining gaps / caveats:**")
+        for g in reflection.remaining_gaps:
+            lines.append(f"- {g}")
+    lines.append("")
+
+    lines.append("## References\n")
+    seen = set()
+    for evs in fused.clusters.values():
+        for e in evs:
+            key = (e.source, e.source_detail)
+            if key in seen:
+                continue
+            seen.add(key)
+            lines.append(f"- [{e.source}] {e.source_detail}")
+
+    return "\n".join(lines)
