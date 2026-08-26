@@ -6,9 +6,18 @@ highest-value swap — template reasoning is the main quality ceiling
 right now." It's now a real LLM call: the fused evidence is serialized
 and handed to Claude, which is asked to return the same ReasoningOutput
 shape as strict JSON. If no ANTHROPIC_API_KEY is configured, get_llm()
-returns StubLLM and we fall back to the original deterministic template
-so the pipeline still runs end-to-end — but reasoning.model_used makes
-it obvious which path produced the output, in the trace and the report.
+returns StubLLM and we fall back to a deterministic template so the
+pipeline still runs end-to-end — but reasoning.model_used makes it
+obvious which path produced the output, in the trace and the report.
+
+Generalized (SYNQ Phase 2): the template fallback used to look up an
+"enterprise_fit" note from a fixed dict keyed to five hardcoded memory-
+architecture cluster names, so it degraded to "Unclear from current
+evidence" for any other topic. It now derives the assessment column
+from the cluster's own evidence (source diversity, confidence spread,
+and any explicit strength/limitation language already present in the
+retrieved claims) so the deterministic path is topic-agnostic too, not
+just the real-LLM path.
 """
 
 from __future__ import annotations
@@ -19,15 +28,6 @@ import re
 from app.adapters.llm import LLM
 from app.core.models import FusedKnowledge, ReasoningOutput
 
-_ENTERPRISE_FIT_NOTES = {
-    "Retrieval-Augmented (Vector) Memory": "High — scales well, cheap to run, easy to add per-tenant isolation via namespaced indexes.",
-    "Reflective / Generative Agent Memory": "Medium — great for personality/consistency, but extra LLM calls add latency+cost per user at scale.",
-    "Structured / Knowledge-Graph Memory": "Medium — best for precise multi-hop facts (org charts, entitlements), but extraction pipelines need engineering investment.",
-    "Hierarchical / Tiered Memory": "High — bounded prompt size and clean separation of session vs. long-term facts fits enterprise SLAs well.",
-    "Parametric / Fine-tuned Memory": "Low for most enterprise chat use cases — slow/expensive per-tenant updates and poor support for deletion/audit requirements.",
-    "General / Cross-cutting": "N/A",
-}
-
 _SYSTEM_PROMPT = (
     "You are the reasoning stage of a multi-agent research pipeline. You "
     "receive fused, already-retrieved evidence (do not invent new facts). "
@@ -35,39 +35,73 @@ _SYSTEM_PROMPT = (
     "caller has already flagged, and produce a recommendation only if "
     "asked. Respond with ONLY valid JSON matching this schema, no prose "
     "outside the JSON:\n"
-    '{"comparison_table": [{"architecture": str, "evidence_count": str, '
-    '"key_point": str, "enterprise_fit": str}], "claims": [str], '
+    '{"comparison_table": [{"topic": str, "evidence_count": str, '
+    '"key_point": str, "assessment": str}], "claims": [str], '
     '"recommendation": str, "recommendation_rationale": str}'
 )
 
+_POSITIVE_MARKERS = {
+    "strength", "advantage", "efficient", "scalable", "cheap", "fast", "improves",
+    "high", "supports", "robust", "simple", "flexible", "accurate", "precise",
+}
+_NEGATIVE_MARKERS = {
+    "weakness", "limitation", "expensive", "slow", "brittle", "risk", "fails",
+    "poor", "low", "overhead", "costly", "stale", "irrelevant", "difficult", "complex",
+}
+
+
+def _tokens(text: str) -> set[str]:
+    return set(re.findall(r"[a-zA-Z\-]+", text.lower()))
+
+
+def _derive_assessment(evidences: list) -> str:
+    """Real, generic derivation of a comparison-row assessment from the
+    cluster's own evidence — no hardcoded per-topic lookup table."""
+    sources = {e.source for e in evidences}
+    strengths = [e.claim for e in evidences if _tokens(e.claim) & _POSITIVE_MARKERS]
+    limitations = [e.claim for e in evidences if _tokens(e.claim) & _NEGATIVE_MARKERS]
+
+    parts = [f"Backed by {len(evidences)} evidence item(s) from {len(sources)} source type(s)."]
+    if strengths:
+        parts.append(f"Noted strength: {strengths[0][:120]}")
+    if limitations:
+        parts.append(f"Noted limitation: {limitations[0][:120]}")
+    if not strengths and not limitations:
+        avg_conf = round(sum(e.confidence for e in evidences) / len(evidences), 2) if evidences else 0.0
+        parts.append(f"No explicit strength/limitation language retrieved; average evidence confidence {avg_conf}.")
+    return " ".join(parts)
+
 
 def _template_fallback(fused: FusedKnowledge, requires_recommendation: bool) -> ReasoningOutput:
-    """Original deterministic synthesis — used when no LLM is configured."""
+    """Deterministic synthesis used when no LLM is configured — generic
+    across topics, derives everything from the fused evidence itself."""
     table = []
     for cluster, evidences in fused.clusters.items():
-        if cluster == "General / Cross-cutting":
+        if cluster == "General / Cross-cutting" or not evidences:
             continue
         table.append({
-            "architecture": cluster,
+            "topic": cluster,
             "evidence_count": str(len(evidences)),
-            "key_point": (evidences[0].claim if evidences else ""),
-            "enterprise_fit": _ENTERPRISE_FIT_NOTES.get(cluster, "Unclear from current evidence."),
+            "key_point": evidences[0].claim,
+            "assessment": _derive_assessment(evidences),
         })
 
-    claims = [f"{row['architecture']} is supported by {row['evidence_count']} pieces of evidence." for row in table]
+    claims = [f"{row['topic']} is supported by {row['evidence_count']} pieces of evidence." for row in table]
 
-    recommendation = (
-        "Hierarchical / Tiered Memory (vector store for episodic recall + "
-        "periodic consolidation into a compact semantic/preference store), "
-        "optionally with a thin knowledge-graph layer for hard facts that "
-        "need multi-hop precision (e.g. entitlements, org structure)."
-    ) if requires_recommendation else ""
-    rationale = (
-        "Favored for an enterprise chatbot because it satisfies per-tenant "
-        "isolation, predictable latency, and per-record deletion "
-        "requirements better than parametric fine-tuning, while keeping "
-        "the expensive consolidation step off the request path."
-    ) if requires_recommendation else "No explicit recommendation requested; comparison only."
+    recommendation = ""
+    rationale = "No explicit recommendation requested; comparison only."
+    if requires_recommendation and table:
+        # Real (if simple) ranking: most evidence + most independent sources wins,
+        # not a hardcoded favorite topic.
+        best = max(
+            table,
+            key=lambda r: (int(r["evidence_count"]), len({e.source for e in fused.clusters[r["topic"]]})),
+        )
+        recommendation = best["topic"]
+        rationale = (
+            f"Favored because it has the strongest evidence base retrieved this run "
+            f"({best['evidence_count']} items). {best['assessment']}"
+        )
 
     return ReasoningOutput(
         comparison_table=table, claims=claims, recommendation=recommendation,
@@ -88,8 +122,16 @@ def reason(fused: FusedKnowledge, requires_recommendation: bool, llm: LLM) -> Re
         raw = llm.complete(_SYSTEM_PROMPT, prompt, max_tokens=2000)
         match = re.search(r"\{.*\}", raw, re.DOTALL)
         data = json.loads(match.group(0) if match else raw)
+        table = data.get("comparison_table", [])
+        # Normalize legacy/alternate key names an LLM might still emit so
+        # report.py's column lookups stay stable regardless of phrasing.
+        for row in table:
+            if "topic" not in row and "architecture" in row:
+                row["topic"] = row.pop("architecture")
+            if "assessment" not in row and "enterprise_fit" in row:
+                row["assessment"] = row.pop("enterprise_fit")
         return ReasoningOutput(
-            comparison_table=data.get("comparison_table", []),
+            comparison_table=table,
             claims=data.get("claims", []),
             recommendation=data.get("recommendation", "") if requires_recommendation else "",
             recommendation_rationale=data.get("recommendation_rationale", ""),
