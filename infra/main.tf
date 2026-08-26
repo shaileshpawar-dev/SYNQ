@@ -121,8 +121,8 @@ resource "aws_ecs_task_definition" "airw_api" {
 
   container_definitions = jsonencode([
     {
-      name  = "airw-api"
-      image = var.container_image
+      name         = "airw-api"
+      image        = var.container_image
       portMappings = [{ containerPort = 8000, protocol = "tcp" }]
       environment = [
         { name = "VECTOR_STORE_BACKEND", value = var.vector_store_backend },
@@ -336,18 +336,18 @@ resource "aws_db_subnet_group" "airw" {
 }
 
 resource "aws_db_instance" "airw_postgres" {
-  identifier             = "airw-postgres"
-  engine                 = "postgres"
-  engine_version         = "16.8" # >= 16.5 required for pgvector 0.8.0+ on RDS — see note above
-  instance_class         = "db.t4g.micro" # right-size for real load before going to production
-  allocated_storage      = 20
-  db_name                = "airw"
-  username               = "airw"
-  password               = var.rds_master_password
-  db_subnet_group_name   = aws_db_subnet_group.airw.name
-  vpc_security_group_ids = [aws_security_group.db.id]
-  publicly_accessible    = false
-  skip_final_snapshot    = false
+  identifier                = "airw-postgres"
+  engine                    = "postgres"
+  engine_version            = "16.8"         # >= 16.5 required for pgvector 0.8.0+ on RDS — see note above
+  instance_class            = "db.t4g.micro" # right-size for real load before going to production
+  allocated_storage         = 20
+  db_name                   = "airw"
+  username                  = "airw"
+  password                  = var.rds_master_password
+  db_subnet_group_name      = aws_db_subnet_group.airw.name
+  vpc_security_group_ids    = [aws_security_group.db.id]
+  publicly_accessible       = false
+  skip_final_snapshot       = false
   final_snapshot_identifier = "airw-postgres-final"
 }
 
@@ -454,7 +454,7 @@ resource "aws_appautoscaling_policy" "airw_api_cpu" {
   name               = "airw-api-cpu-target-tracking"
   policy_type        = "TargetTrackingScaling"
   resource_id        = aws_appautoscaling_target.airw_api.resource_id
-  scalable_dimension  = aws_appautoscaling_target.airw_api.scalable_dimension
+  scalable_dimension = aws_appautoscaling_target.airw_api.scalable_dimension
   service_namespace  = aws_appautoscaling_target.airw_api.service_namespace
 
   target_tracking_scaling_policy_configuration {
