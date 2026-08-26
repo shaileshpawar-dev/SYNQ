@@ -1,0 +1,15 @@
+# Keeps local dev artifacts out of the build context — without this,
+# building from a working tree that's already been used for local
+# development (pytest run, venv created, etc.) copies stale __pycache__/
+# .pyc files and unrelated local state into the image.
+__pycache__/
+**/__pycache__/
+*.pyc
+.venv/
+.git/
+.pytest_cache/
+.ruff_cache/
+data/
+.env
+infra/.terraform/
+infra/.terraform.lock.hcl
