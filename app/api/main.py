@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from app.adapters.job_store import get_job_store
 from app.adapters.llm import get_llm
 from app.adapters.trace_store import get_trace_store
+from app.api.dashboard import DASHBOARD_HTML
 from app.core.graph import run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
 
@@ -55,26 +56,72 @@ class StatusResponse(BaseModel):
     error: str | None
 
 
+def _evidence_stance(claim: str, cluster: str, contradictions: list[str]) -> str:
+    """Derives a supporting/contradicting/neutral badge for one evidence
+    item from signals the pipeline already computes (fusion.py's own
+    positive/negative-framing markers and its contradiction list) rather
+    than inventing a new classification — 'neutral' when neither signal
+    fires, not a forced binary."""
+    from app.core.fusion import _NEGATIVE_MARKERS, _POSITIVE_MARKERS, _keywords
+    tokens = set(_keywords(claim))
+    cluster_disputed = any(cluster in c for c in contradictions)
+    if tokens & _NEGATIVE_MARKERS and cluster_disputed:
+        return "contradicting"
+    if tokens & _POSITIVE_MARKERS:
+        return "supporting"
+    return "neutral"
+
+
 def _build_result(state: PipelineState) -> dict:
     fused = state.fused_knowledge
+    contradictions = fused.contradictions if fused else []
     evidence = [
-        {"cluster": cluster, "claim": e.claim, "source": e.source, "source_detail": e.source_detail,
-         "confidence": e.confidence, "agent": e.agent}
-        for cluster, evs in (fused.clusters.items() if fused else [])
-        for e in evs
+        {"citation_id": f"E{i+1}", "cluster": cluster, "claim": e.claim, "source": e.source,
+         "source_detail": e.source_detail, "confidence": e.confidence, "agent": e.agent,
+         "stance": _evidence_stance(e.claim, cluster, contradictions)}
+        for i, (cluster, e) in enumerate(
+            (cluster, e) for cluster, evs in (fused.clusters.items() if fused else []) for e in evs
+        )
     ]
+    agent_calls = [
+        {"agent": r.agent_name, "task_id": r.task_id, "success": r.success,
+         "evidence_count": len(r.evidence), "latency_ms": r.latency_ms, "error": r.error}
+        for r in state.agent_results
+    ]
+    tool_calls = [
+        {"tool_name": t.tool_name, "agent": t.agent, "task_id": t.task_id,
+         "latency_ms": t.latency_ms, "success": t.success, "error_category": t.error_category}
+        for t in state.tool_calls
+    ]
+    plan = None
+    if state.plan:
+        plan = {
+            "goal": state.plan.goal,
+            "subtasks": [
+                {"id": t.id, "description": t.description, "assigned_agent": t.assigned_agent,
+                 "depends_on": t.depends_on, "status": t.status}
+                for t in state.plan.subtasks
+            ],
+        }
     return {
         "final_report_markdown": state.final_report_markdown,
         "verification_loops": state.verification_loops,
         "confidence": state.reflection.final_confidence if state.reflection else 0.0,
         "reasoning_model_used": state.reasoning.model_used if state.reasoning else "",
         "reasoning_strategy": state.reasoning_strategy,
+        "tot_branch_scores": state.tot_branch_scores,
         "eval_scores": state.eval_scores.model_dump() if state.eval_scores else None,
+        "llm_usage": state.llm_usage,
         "node_timings_ms": state.node_timings_ms,
         "tool_call_count": len(state.tool_calls),
+        "plan": plan,
+        "agent_calls": agent_calls,
+        "tool_calls": tool_calls,
         "evidence": evidence,
         "agreements": fused.agreements if fused else [],
-        "contradictions": fused.contradictions if fused else [],
+        "contradictions": contradictions,
+        "verification": state.verification.model_dump() if state.verification else None,
+        "reflection": state.reflection.model_dump() if state.reflection else None,
         "memories_retrieved": [m.model_dump() for m in state.retrieved_memories],
         "semantic_memories_consolidated": state.semantic_memories_consolidated,
     }
@@ -156,7 +203,8 @@ def get_research_evidence(run_id: str) -> dict:
 def get_research_metrics(run_id: str) -> dict:
     job = _require_completed(run_id)
     r = job.result
-    return {"run_id": run_id, "eval_scores": r["eval_scores"], "node_timings_ms": r["node_timings_ms"],
+    return {"run_id": run_id, "eval_scores": r["eval_scores"], "llm_usage": r["llm_usage"],
+            "node_timings_ms": r["node_timings_ms"],
             "tool_call_count": r["tool_call_count"], "verification_loops": r["verification_loops"],
             "reasoning_strategy": r["reasoning_strategy"],
             "memories_retrieved_count": len(r["memories_retrieved"]),
@@ -187,66 +235,10 @@ def list_runs(limit: int = 20) -> list[dict]:
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard() -> str:
-    """Minimal observability dashboard: recent runs table + click-through
-    to a run's full node-by-node trace. Server is the source of truth
-    (via /runs and /research/{run_id}/trace); this is a thin client."""
-    return _DASHBOARD_HTML
-
-
-_DASHBOARD_HTML = """<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>SYNQ — Observability</title>
-<style>
-  body { font-family: -apple-system, sans-serif; margin: 2rem; background: #0f1115; color: #e6e6e6; }
-  h1 { font-size: 1.3rem; }
-  table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
-  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #2a2d34; font-size: 0.85rem; }
-  th { color: #9aa0a6; font-weight: 600; }
-  tr:hover { background: #1a1d24; cursor: pointer; }
-  #detail { margin-top: 1.5rem; padding: 1rem; background: #1a1d24; border-radius: 8px; display: none; white-space: pre-wrap; font-family: monospace; font-size: 0.8rem; }
-  .badge { padding: 2px 6px; border-radius: 4px; font-size: 0.75rem; }
-  .ok { background: #1f4d2e; color: #7ee6a0; }
-  .warn { background: #4d3a1f; color: #e6c07e; }
-</style>
-</head>
-<body>
-<h1>SYNQ — Autonomous Multi-Agent Research Engine — Run Observability</h1>
-<p style="color:#9aa0a6; font-size:0.85rem;">Real data from /runs and /research/&lt;run_id&gt;/trace — click a row for the full node-by-node trace. A fuller research control center dashboard is a later phase; this is the minimal view.</p>
-<table id="runs-table">
-  <thead><tr><th>Run ID</th><th>Query</th><th>Status</th><th>Stage</th><th>Progress</th><th>Model</th><th>Confidence</th><th>Cost</th></tr></thead>
-  <tbody id="runs-body"></tbody>
-</table>
-<div id="detail"></div>
-<script>
-async function loadRuns() {
-  const res = await fetch('/runs');
-  const runs = await res.json();
-  const body = document.getElementById('runs-body');
-  body.innerHTML = '';
-  for (const r of runs) {
-    const result = r.result || {};
-    const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${r.run_id}</td><td>${(r.query||'').slice(0,50)}</td>` +
-      `<td><span class="badge ${r.status === 'completed' ? 'ok' : 'warn'}">${r.status}</span></td>` +
-      `<td>${r.current_stage ?? ''}</td><td>${Math.round((r.progress ?? 0) * 100)}%</td>` +
-      `<td>${result.reasoning_model_used ?? ''}</td><td>${result.confidence ?? ''}</td>` +
-      `<td>$${(result.eval_scores?.cost_usd ?? 0).toFixed(4)}</td>`;
-    tr.onclick = () => loadTrace(r.run_id);
-    body.appendChild(tr);
-  }
-}
-async function loadTrace(runId) {
-  const res = await fetch(`/research/${runId}/trace`);
-  const el = document.getElementById('detail');
-  el.style.display = 'block';
-  if (!res.ok) { el.textContent = `trace not available (HTTP ${res.status}) — run may still be in progress`; return; }
-  const trace = await res.json();
-  el.textContent = JSON.stringify(trace, null, 2);
-}
-loadRuns();
-setInterval(loadRuns, 4000);
-</script>
-</body>
-</html>"""
+    """SYNQ research control center — run summary, pipeline stage flow,
+    task/agent graph, tool calls, evidence (with derived support/
+    contradiction stance), verification, memory, performance, and the
+    final report. Every section renders data the API already returns
+    for real (see app/api/dashboard.py); nothing here is fabricated for
+    visual effect. Server is the source of truth; this is a thin client."""
+    return DASHBOARD_HTML
