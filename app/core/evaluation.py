@@ -71,12 +71,12 @@ def compute_faithfulness(reasoning: ReasoningOutput, fused: FusedKnowledge) -> t
 
 
 def compute_citation_accuracy(reasoning: ReasoningOutput, fused: FusedKnowledge) -> float:
-    """Fraction of comparison-table architecture names that correspond
-    to a real evidence cluster — catches invented architecture names."""
+    """Fraction of comparison-table topic names that correspond to a
+    real evidence cluster — catches invented topic/architecture names."""
     if not reasoning.comparison_table:
         return 1.0
     real_clusters = set(fused.clusters.keys())
-    correct = sum(1 for row in reasoning.comparison_table if row.get("architecture") in real_clusters)
+    correct = sum(1 for row in reasoning.comparison_table if row.get("topic") in real_clusters)
     return round(correct / len(reasoning.comparison_table), 3)
 
 

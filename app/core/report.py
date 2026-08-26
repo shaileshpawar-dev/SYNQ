@@ -12,11 +12,12 @@ from app.core.models import (
 
 def build_report(run_id: str, query: str, verification_loops: int, fused: FusedKnowledge,
                   reasoning: ReasoningOutput, verification: VerificationResult,
-                  reflection: ReflectionResult) -> str:
+                  reflection: ReflectionResult, reasoning_strategy: str = "direct") -> str:
     lines: list[str] = []
     lines.append(f"# Research Report: {query}\n")
     lines.append(f"*Run ID: {run_id} · Verification loops: {verification_loops} · "
-                 f"Confidence: {reflection.final_confidence} · Reasoning model: {reasoning.model_used}*\n")
+                 f"Confidence: {reflection.final_confidence} · Reasoning model: {reasoning.model_used} · "
+                 f"Reasoning strategy: {reasoning_strategy}*\n")
 
     lines.append("## Executive Summary\n")
     if reasoning.recommendation:
@@ -29,11 +30,11 @@ def build_report(run_id: str, query: str, verification_loops: int, fused: FusedK
     )
 
     lines.append("## Comparison Table\n")
-    lines.append("| Architecture | Evidence Count | Key Point | Enterprise Fit |")
+    lines.append("| Topic | Evidence Count | Key Point | Assessment |")
     lines.append("|---|---|---|---|")
     for row in reasoning.comparison_table:
-        lines.append(f"| {row.get('architecture','')} | {row.get('evidence_count','')} | "
-                     f"{row.get('key_point','')} | {row.get('enterprise_fit','')} |")
+        lines.append(f"| {row.get('topic','')} | {row.get('evidence_count','')} | "
+                     f"{row.get('key_point','')} | {row.get('assessment','')} |")
     lines.append("")
 
     if reasoning.recommendation:

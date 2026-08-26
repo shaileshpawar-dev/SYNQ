@@ -35,7 +35,7 @@ def test_faithfulness_scores_grounded_claims_high():
     fused = _fused_with_evidence()
     reasoning = ReasoningOutput(
         claims=["Vector memory scales well and is cheap to run."],
-        comparison_table=[{"architecture": "Retrieval-Augmented (Vector) Memory"}],
+        comparison_table=[{"topic": "Retrieval-Augmented (Vector) Memory"}],
     )
     faithfulness, hallucination = evaluation.compute_faithfulness(reasoning, fused)
     assert faithfulness == 1.0
@@ -53,8 +53,8 @@ def test_faithfulness_scores_ungrounded_claims_low():
 def test_citation_accuracy_flags_invented_architecture():
     fused = _fused_with_evidence()
     reasoning = ReasoningOutput(comparison_table=[
-        {"architecture": "Retrieval-Augmented (Vector) Memory"},
-        {"architecture": "Completely Made Up Architecture"},
+        {"topic": "Retrieval-Augmented (Vector) Memory"},
+        {"topic": "Completely Made Up Architecture"},
     ])
     acc = evaluation.compute_citation_accuracy(reasoning, fused)
     assert acc == 0.5
