@@ -160,3 +160,38 @@ class PipelineState(BaseModel):
     error: str | None = None
 
     model_config = ConfigDict(use_enum_values=False)
+
+
+class JobStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ResearchJob(BaseModel):
+    """
+    SYNQ Phase 2 — the research-run/job abstraction the async API is
+    built on. Created (status=queued) the instant POST /research
+    returns, updated in place as the background pipeline run
+    progresses, so GET /research/{run_id}/status is always answerable
+    without blocking on the run itself.
+
+    `result` holds the completed run's outputs (final_report_markdown,
+    evidence, eval_scores, ...) as a plain dict rather than a second
+    fully-typed model — the FastAPI response models for
+    /report,/evidence,/metrics are what give each of those a precise
+    typed contract; this is the storage shape underneath all of them.
+    """
+    run_id: str
+    query: str
+    user_id: str = "anonymous"
+    status: JobStatus = JobStatus.QUEUED
+    created_at: str = Field(default_factory=_now)
+    started_at: str | None = None
+    completed_at: str | None = None
+    current_stage: str | None = None
+    progress: float = 0.0
+    error: str | None = None
+    result: dict | None = None

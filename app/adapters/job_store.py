@@ -1,0 +1,142 @@
+"""
+JobStore — SYNQ Phase 2.
+
+Backs the async research API's run/job lifecycle: a row is inserted the
+instant POST /research returns (status=queued), updated in place as the
+background pipeline run progresses (running -> current_stage changes as
+each LangGraph node completes -> completed/failed), so GET
+/research/{run_id}/status is always answerable without touching the
+pipeline itself.
+
+Complementary to, not a replacement for, TraceStore: TraceStore is the
+detailed node-by-node execution trace of a *completed* run (unchanged
+by this phase); JobStore is the run's lifecycle plus its final outputs
+(report/evidence/metrics), queryable while the run is still in flight.
+
+Same local-SQLite pattern as memory_store.py/trace_store.py.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.core.models import JobStatus, ResearchJob
+
+# Canonical node order — used only to estimate progress (index / total),
+# not to control execution. A verification retry can revisit run_agents,
+# in which case progress is clamped to never move backwards.
+_STAGE_ORDER = ["intent", "plan", "run_agents", "fuse", "reason", "verify",
+                "bump_loop", "reflect", "memory", "report"]
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class JobStore:
+    def __init__(self, db_path: str = "data/jobs.db"):
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._db_path = db_path
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    run_id TEXT PRIMARY KEY,
+                    query TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    started_at TEXT,
+                    completed_at TEXT,
+                    current_stage TEXT,
+                    progress REAL NOT NULL DEFAULT 0.0,
+                    error TEXT,
+                    result_json TEXT
+                )
+                """
+            )
+            conn.commit()
+
+    def create(self, run_id: str, query: str, user_id: str) -> ResearchJob:
+        job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=JobStatus.QUEUED)
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.execute(
+                "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (job.run_id, job.query, job.user_id, job.status.value, job.created_at, job.progress),
+            )
+            conn.commit()
+        return job
+
+    def mark_running(self, run_id: str) -> None:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = ?, started_at = ? WHERE run_id = ?",
+                (JobStatus.RUNNING.value, _now(), run_id),
+            )
+            conn.commit()
+
+    def update_stage(self, run_id: str, stage: str) -> None:
+        try:
+            progress = min((_STAGE_ORDER.index(stage) + 1) / len(_STAGE_ORDER), 1.0)
+        except ValueError:
+            progress = 0.0
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            # Never let progress move backwards (a verification retry can
+            # revisit run_agents/bump_loop after already reaching a later stage).
+            row = conn.execute("SELECT progress FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
+            current = row[0] if row else 0.0
+            conn.execute(
+                "UPDATE jobs SET current_stage = ?, progress = ? WHERE run_id = ?",
+                (stage, max(progress, current), run_id),
+            )
+            conn.commit()
+
+    def mark_completed(self, run_id: str, result: dict) -> None:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = ?, completed_at = ?, progress = 1.0, result_json = ? WHERE run_id = ?",
+                (JobStatus.COMPLETED.value, _now(), json.dumps(result), run_id),
+            )
+            conn.commit()
+
+    def mark_failed(self, run_id: str, error: str) -> None:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = ?, completed_at = ?, error = ? WHERE run_id = ?",
+                (JobStatus.FAILED.value, _now(), error, run_id),
+            )
+            conn.commit()
+
+    def get(self, run_id: str) -> ResearchJob | None:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
+            if not row:
+                return None
+            return self._row_to_job(row)
+
+    def list_recent(self, limit: int = 20) -> list[ResearchJob]:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,),
+            ).fetchall()
+            return [self._row_to_job(r) for r in rows]
+
+    @staticmethod
+    def _row_to_job(row: sqlite3.Row) -> ResearchJob:
+        d = dict(row)
+        d["result"] = json.loads(d.pop("result_json")) if d.get("result_json") else None
+        return ResearchJob.model_validate(d)
+
+
+def get_job_store() -> JobStore:
+    return JobStore()
