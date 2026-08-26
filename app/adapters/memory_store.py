@@ -412,7 +412,7 @@ class PostgresMemoryStore:
             "updated_at=EXCLUDED.updated_at",
             (mem.memory_id, mem.user_id, mem.concept, mem.statement, mem.domain,
              json.dumps(mem.source_run_ids), mem.confidence, json.dumps(mem.provenance),
-             json.dumps(mem.related_concepts), mem.support_count, mem.created_at, now),
+             json.dumps(mem.related_concepts), mem.support_count, mem.created_at, mem.updated_at),
         )
         return mem
 

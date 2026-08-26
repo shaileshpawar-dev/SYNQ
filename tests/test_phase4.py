@@ -78,6 +78,37 @@ def test_postgres_memory_store_real_postgres(real_postgres_dsn):
     assert len(hints) == 2
 
 
+def test_postgres_memory_store_semantic_memory_real_postgres(real_postgres_dsn):
+    """Release-audit gap fix: SemanticMemory (Phase 3) had thorough
+    SQLite coverage (tests/test_semantic_memory.py) but its
+    PostgresMemoryStore counterpart — same interface, separate SQL —
+    was never exercised at all, even under this module's existing real-
+    Postgres test pattern. Mirrors test_semantic_memory.py's dedup/merge
+    assertions against the real backend."""
+    mem = PostgresMemoryStore(real_postgres_dsn)
+    mem.upsert_semantic_memory(
+        user_id="user_pg_sem", concept="Vector Search", statement="v1 statement",
+        domain="comparison", source_run_id="run1", confidence=0.6,
+        provenance=["arxiv_api"], related_concepts=[],
+    )
+    merged = mem.upsert_semantic_memory(
+        user_id="user_pg_sem", concept="Vector Search", statement="v2 statement (newer)",
+        domain="comparison", source_run_id="run2", confidence=0.9,
+        provenance=["web_search_api"], related_concepts=["Knowledge Graph"],
+    )
+    assert merged.support_count == 2  # merged, not duplicated
+    assert merged.statement == "v2 statement (newer)"
+    assert merged.confidence == pytest.approx((0.6 + 0.9) / 2, abs=1e-6)
+    assert set(merged.provenance) == {"arxiv_api", "web_search_api"}
+
+    found = mem.retrieve_relevant_memories("user_pg_sem", "vector search performance", limit=5)
+    assert len(found) == 1
+    assert found[0].concept == "Vector Search"
+
+    unrelated = mem.retrieve_relevant_memories("user_pg_sem", "completely unrelated topic xyz", limit=5)
+    assert unrelated == []
+
+
 def test_full_pipeline_on_real_postgres_backends(real_postgres_dsn, monkeypatch):
     """The strongest integration check: run the entire LangGraph pipeline
     with VECTOR_STORE_BACKEND=pgvector and MEMORY_STORE_BACKEND=postgres
