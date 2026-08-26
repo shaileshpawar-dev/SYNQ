@@ -141,10 +141,13 @@ def test_full_pipeline_populates_eval_scores_and_timings():
 
 def test_api_trace_endpoints():
     from app.api.main import app
+    from tests.conftest import wait_for_completion
+
     client = TestClient(app)
 
     resp = client.post("/research", json={"query": "Compare memory architectures for agents"})
     run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
 
     trace = client.get(f"/research/{run_id}/trace")
     assert trace.status_code == 200

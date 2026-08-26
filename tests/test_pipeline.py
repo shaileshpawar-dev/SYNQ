@@ -51,6 +51,8 @@ def test_full_pipeline_runs_end_to_end():
 
 def test_api_health_and_research():
     from app.api.main import app
+    from tests.conftest import wait_for_completion
+
     client = TestClient(app)
 
     health = client.get("/health")
@@ -58,8 +60,14 @@ def test_api_health_and_research():
     assert health.json()["status"] == "ok"
 
     resp = client.post("/research", json={"query": "Compare memory architectures for agents"})
-    assert resp.status_code == 200
-    body = resp.json()
+    assert resp.status_code == 202  # async: job accepted, not the finished report
+    run_id = resp.json()["run_id"]
+    assert resp.json()["status"] in ("queued", "running", "completed")
+
+    wait_for_completion(client, run_id)
+    report = client.get(f"/research/{run_id}/report")
+    assert report.status_code == 200
+    body = report.json()
     assert body["final_report_markdown"]
     assert 0 <= body["confidence"] <= 1
 

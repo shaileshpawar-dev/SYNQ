@@ -1,0 +1,194 @@
+"""
+SYNQ Phase 2 — asynchronous research API tests.
+
+Covers: creating a run, status polling, a completed run (report/
+evidence/metrics/trace all populated), a failed run (structured error
+state, not a crashed process), a missing run_id, concurrent runs not
+interfering with each other, and each retrieval endpoint individually.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.main import app
+from tests.conftest import wait_for_completion
+
+
+@pytest.fixture(autouse=True)
+def _isolated_data_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    yield
+
+
+@pytest.fixture
+def client():
+    return TestClient(app)
+
+
+def test_create_run_returns_202_with_run_id_immediately(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["run_id"]
+    assert body["status"] in ("queued", "running", "completed")
+    assert body["result"] is None or body["status"] == "completed"
+
+
+def test_status_endpoint_reports_terminal_state(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+    status = wait_for_completion(client, run_id)
+    assert status["run_id"] == run_id
+    assert status["status"] == "completed"
+    assert status["progress"] == 1.0
+    assert status["error"] is None
+
+
+def test_completed_run_full_state_retrievable(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    full = client.get(f"/research/{run_id}")
+    assert full.status_code == 200
+    body = full.json()
+    assert body["status"] == "completed"
+    assert body["completed_at"] is not None
+    assert body["result"]["final_report_markdown"]
+
+
+def test_report_endpoint(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    report = client.get(f"/research/{run_id}/report")
+    assert report.status_code == 200
+    body = report.json()
+    assert body["run_id"] == run_id
+    assert "Research Report" in body["final_report_markdown"]
+    assert 0 <= body["confidence"] <= 1
+
+
+def test_evidence_endpoint(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    evidence = client.get(f"/research/{run_id}/evidence")
+    assert evidence.status_code == 200
+    body = evidence.json()
+    assert isinstance(body["evidence"], list)
+    if body["evidence"]:
+        item = body["evidence"][0]
+        assert {"cluster", "claim", "source", "confidence", "agent"} <= item.keys()
+
+
+def test_metrics_endpoint(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    metrics = client.get(f"/research/{run_id}/metrics")
+    assert metrics.status_code == 200
+    body = metrics.json()
+    assert body["eval_scores"]["faithfulness"] is not None
+    assert "run_agents" in body["node_timings_ms"]
+    assert body["tool_call_count"] > 0
+    assert body["reasoning_strategy"] in ("direct", "tree_of_thoughts+debate")
+
+
+def test_trace_endpoint(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    trace = client.get(f"/research/{run_id}/trace")
+    assert trace.status_code == 200
+    assert trace.json()["run_id"] == run_id
+    assert trace.json()["tool_call_count"] >= 1
+
+
+def test_report_evidence_metrics_return_409_before_completion(client, monkeypatch):
+    """A run that's still queued/running shouldn't fabricate a report —
+    it should say so explicitly (409), not return an empty 200."""
+    import app.api.main as main_module
+
+    # Prevent the background task from actually running so the job stays "queued".
+    monkeypatch.setattr(main_module, "_execute_research_job", lambda *a, **k: None)
+
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+
+    for path in ("report", "evidence", "metrics"):
+        r = client.get(f"/research/{run_id}/{path}")
+        assert r.status_code == 409, f"{path} should 409 while job is not completed"
+
+
+def test_missing_run_returns_404_everywhere(client):
+    for path in ("", "/status", "/report", "/evidence", "/metrics", "/trace"):
+        r = client.get(f"/research/doesnotexist{path}")
+        assert r.status_code == 404, f"GET /research/doesnotexist{path} should 404"
+
+
+def test_failed_run_produces_structured_error_state(client, monkeypatch):
+    """A pipeline exception must become status=failed with a real error
+    message, never a crashed API process or a silently-empty success."""
+    import app.core.graph as graph_module
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("simulated pipeline failure")
+
+    monkeypatch.setattr(graph_module, "run_pipeline", _boom)
+    # app.api.main imported run_pipeline by reference at module load time —
+    # patch it there too so the background task actually uses the failing version.
+    import app.api.main as main_module
+    monkeypatch.setattr(main_module, "run_pipeline", _boom)
+
+    resp = client.post("/research", json={"query": "this will fail"})
+    run_id = resp.json()["run_id"]
+    status = wait_for_completion(client, run_id)
+
+    assert status["status"] == "failed"
+    assert "simulated pipeline failure" in status["error"]
+
+    # and the failed run should 409 on result endpoints, not 200 with junk
+    assert client.get(f"/research/{run_id}/report").status_code == 409
+
+
+def test_concurrent_runs_do_not_interfere(client):
+    def _create(query: str) -> str:
+        resp = client.post("/research", json={"query": query})
+        return resp.json()["run_id"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        run_id_a, run_id_b = pool.map(_create, ["Compare event sourcing and CRUD",
+                                                 "Compare vector databases and knowledge graphs"])
+
+    assert run_id_a != run_id_b
+    wait_for_completion(client, run_id_a)
+    wait_for_completion(client, run_id_b)
+
+    job_a = client.get(f"/research/{run_id_a}").json()
+    job_b = client.get(f"/research/{run_id_b}").json()
+    assert job_a["query"] == "Compare event sourcing and CRUD"
+    assert job_b["query"] == "Compare vector databases and knowledge graphs"
+    assert job_a["run_id"] != job_b["run_id"]
+
+
+def test_runs_listing_includes_new_run(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    runs = client.get("/runs")
+    assert runs.status_code == 200
+    assert any(r["run_id"] == run_id for r in runs.json())
