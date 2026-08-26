@@ -184,6 +184,33 @@ def test_concurrent_runs_do_not_interfere(client):
     assert job_a["run_id"] != job_b["run_id"]
 
 
+def test_completed_run_result_includes_dashboard_fields(client):
+    """SYNQ Phase 4 — the dashboard reads plan/agent_calls/tool_calls/
+    verification/citation_id/stance directly off GET /research/{run_id};
+    lock in that these are actually present and correctly shaped."""
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD, and recommend one"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    r = client.get(f"/research/{run_id}").json()["result"]
+    assert r["plan"]["subtasks"]
+    assert all("depends_on" in t for t in r["plan"]["subtasks"])
+    assert all(c["latency_ms"] is not None for c in r["agent_calls"])
+    assert all("tool_name" in c for c in r["tool_calls"])
+    assert r["verification"]["all_claims_supported"] in (True, False)
+    if r["evidence"]:
+        e = r["evidence"][0]
+        assert e["citation_id"].startswith("E")
+        assert e["stance"] in ("supporting", "contradicting", "neutral")
+
+
+def test_dashboard_serves_control_center_page(client):
+    resp = client.get("/dashboard")
+    assert resp.status_code == 200
+    assert "Research Control Center" in resp.text
+    assert "/runs" in resp.text  # fetches real data, doesn't hardcode any
+
+
 def test_runs_listing_includes_new_run(client):
     resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
     run_id = resp.json()["run_id"]
