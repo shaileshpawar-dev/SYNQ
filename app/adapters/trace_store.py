@@ -26,6 +26,18 @@ class TraceStore:
         self._db_path = db_path
         self._init_schema()
 
+    # Columns added to `traces` after its original release, each with the
+    # ADD COLUMN clause needed to backfill an existing table that predates
+    # it. CREATE TABLE IF NOT EXISTS is a no-op on a table that already
+    # exists with an older shape — without this, a pre-existing local
+    # data/traces.db (from before Phase 1/2 added these columns) would
+    # hit "no such column" on the next INSERT rather than a fresh CREATE.
+    _COLUMN_MIGRATIONS = [
+        ("tool_calls", "ALTER TABLE traces ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]'"),
+        ("tool_call_count", "ALTER TABLE traces ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0"),
+        ("reasoning_strategy", "ALTER TABLE traces ADD COLUMN reasoning_strategy TEXT"),
+    ]
+
     def _init_schema(self) -> None:
         with closing(sqlite3.connect(self._db_path)) as conn:
             conn.execute(
@@ -51,6 +63,10 @@ class TraceStore:
                 )
                 """
             )
+            existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(traces)")}
+            for column_name, alter_sql in self._COLUMN_MIGRATIONS:
+                if column_name not in existing_columns:
+                    conn.execute(alter_sql)
             conn.commit()
 
     def record(self, state: PipelineState) -> None:
