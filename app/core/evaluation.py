@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 
-from app.core.models import EvalScores, FusedKnowledge, ReasoningOutput
+from app.core.models import EvalScores, FusedKnowledge, LLMCallRecord, ReasoningOutput
 
 _STOPWORDS = {"the", "a", "an", "is", "are", "of", "for", "and", "to", "in", "on", "by", "with", "this", "that"}
 
@@ -93,15 +93,32 @@ def compute_cost_usd(model_name: str, usage: dict | None) -> float:
     return round(cost, 6)
 
 
-def evaluate(reasoning: ReasoningOutput, fused: FusedKnowledge, model_name: str,
-             usage: dict | None, latency_ms: int) -> EvalScores:
+def compute_cumulative_usage(llm_calls: list[LLMCallRecord]) -> tuple[float, int, int]:
+    """Sums cost/tokens across every LLM call this run made (each
+    call's own cost_usd was already computed per-call, via
+    compute_cost_usd, at the point the LLMCallRecord was created — see
+    graph.py:node_reason). A run with zero LLM calls (shouldn't happen
+    in practice, but not assumed) or all-stub calls correctly sums to
+    zero rather than erroring."""
+    total_cost = round(sum(c.cost_usd for c in llm_calls), 6)
+    total_input = sum(c.input_tokens for c in llm_calls)
+    total_output = sum(c.output_tokens for c in llm_calls)
+    return total_cost, total_input, total_output
+
+
+def evaluate(reasoning: ReasoningOutput, fused: FusedKnowledge,
+             llm_calls: list[LLMCallRecord], latency_ms: int) -> EvalScores:
     faithfulness, hallucination_rate = compute_faithfulness(reasoning, fused)
     citation_accuracy = compute_citation_accuracy(reasoning, fused)
-    cost = compute_cost_usd(model_name, usage)
+    cost, input_tokens, output_tokens = compute_cumulative_usage(llm_calls)
     return EvalScores(
         faithfulness=faithfulness,
         hallucination_rate=hallucination_rate,
         citation_accuracy=citation_accuracy,
         latency_ms=latency_ms,
         cost_usd=cost,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=input_tokens + output_tokens,
+        llm_call_count=len(llm_calls),
     )

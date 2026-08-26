@@ -46,7 +46,7 @@ from app.core import (
     verification,
 )
 from app.core.hybrid_search import HybridRetriever
-from app.core.models import AgentResult, PipelineState
+from app.core.models import AgentResult, LLMCallRecord, PipelineState
 from app.core.seed_corpus import SEED_DOCS
 from app.tools.registry_default import build_default_registry
 
@@ -145,10 +145,38 @@ def _real_cluster_count(fused) -> int:
     return len([c for c, evs in fused.clusters.items() if c != "General / Cross-cutting" and evs])
 
 
+def _call_log_len(llm) -> int:
+    return len(getattr(llm, "call_log", []))
+
+
+def _calls_in_range(llm, start: int, end: int, stage: str) -> list[LLMCallRecord]:
+    """Turns the LLM instance's call_log entries in [start, end) into
+    LLMCallRecords — real per-call cumulative accounting instead of
+    only ever seeing the last call's usage (llm.last_usage). `start`/
+    `end` are call_log indices taken immediately before/after the
+    section of the call being measured, so overlapping ranges (e.g.
+    Tree-of-Thoughts branches vs. Debate, which share one LLM instance)
+    are never double-counted. Multiple calls within the same stage
+    (each ToT branch) get an index suffix so they're individually
+    diagnosable rather than merged into one opaque entry."""
+    calls = llm.call_log[start:end] if hasattr(llm, "call_log") else []
+    records = []
+    for i, usage in enumerate(calls):
+        stage_label = f"{stage}_{i}" if len(calls) > 1 else stage
+        records.append(LLMCallRecord(
+            model=llm.name, stage=stage_label,
+            input_tokens=usage.get("input_tokens", 0),
+            output_tokens=usage.get("output_tokens", 0),
+            cost_usd=evaluation.compute_cost_usd(llm.name, usage),
+        ))
+    return records
+
+
 def node_reason(state: PipelineState) -> dict:
     llm = get_llm()
     requires_recommendation = state.intent.requires_recommendation
     fused = state.fused_knowledge
+    before = _call_log_len(llm)
 
     # Selective multi-path reasoning: only worth the extra LLM calls when a
     # recommendation is actually being asked for AND there are genuinely
@@ -158,12 +186,19 @@ def node_reason(state: PipelineState) -> dict:
         best, scores = tree_of_thoughts.generate_tree_of_thoughts(
             fused, requires_recommendation, llm, reasoning.reason, n_branches=TOT_MAX_BRANCHES,
         )
-        out = tree_of_thoughts.debate(best, fused, llm)
-        return {"reasoning": out, "llm_usage": llm.last_usage,
+        after_tot = _call_log_len(llm)
+        out = tree_of_thoughts.debate(best, fused, llm, run_id=state.run_id)
+        after_debate = _call_log_len(llm)
+
+        llm_calls = (_calls_in_range(llm, before, after_tot, "tree_of_thoughts_branch")
+                     + _calls_in_range(llm, after_tot, after_debate, "debate"))
+        return {"reasoning": out, "llm_usage": llm.last_usage, "llm_calls": state.llm_calls + llm_calls,
                 "reasoning_strategy": "tree_of_thoughts+debate", "tot_branch_scores": scores}
 
     out = reasoning.reason(fused, requires_recommendation, llm)
-    return {"reasoning": out, "llm_usage": llm.last_usage, "reasoning_strategy": "direct"}
+    llm_calls = _calls_in_range(llm, before, _call_log_len(llm), "direct")
+    return {"reasoning": out, "llm_usage": llm.last_usage, "llm_calls": state.llm_calls + llm_calls,
+            "reasoning_strategy": "direct"}
 node_reason = timed_node("reason")(node_reason)
 
 
@@ -233,8 +268,7 @@ def node_report(state: PipelineState) -> dict:
     )
     total_latency_ms = sum(state.node_timings_ms.values())
     eval_scores = evaluation.evaluate(
-        state.reasoning, state.fused_knowledge, state.reasoning.model_used,
-        state.llm_usage, total_latency_ms,
+        state.reasoning, state.fused_knowledge, state.llm_calls, total_latency_ms,
     )
     updated = {
         "final_report_markdown": md,

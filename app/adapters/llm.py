@@ -46,6 +46,23 @@ class LLM(ABC):
     name: str
     last_usage: dict | None = None
 
+    def _record_usage(self, input_tokens: int, output_tokens: int) -> dict:
+        """Every provider's complete() calls this instead of setting
+        last_usage directly. last_usage's existing behavior/shape is
+        unchanged (still just the most recent call) — this additionally
+        appends to call_log, a running list of every complete() call
+        this instance has made, in order. That's what makes cumulative
+        accounting possible for a run with multiple LLM calls (Tree-of-
+        Thoughts branches + Debate all reuse one LLM instance) without
+        changing the complete() interface itself or any existing caller
+        of last_usage."""
+        usage = {"input_tokens": input_tokens, "output_tokens": output_tokens}
+        self.last_usage = usage
+        if not hasattr(self, "call_log"):
+            self.call_log: list[dict] = []
+        self.call_log.append(usage)
+        return usage
+
     @abstractmethod
     def complete(self, system: str, prompt: str, max_tokens: int = 1500) -> str:
         ...
@@ -69,10 +86,7 @@ class ClaudeLLM(LLM):
             system=system,
             messages=[{"role": "user", "content": prompt}],
         )
-        self.last_usage = {
-            "input_tokens": resp.usage.input_tokens,
-            "output_tokens": resp.usage.output_tokens,
-        }
+        self._record_usage(resp.usage.input_tokens, resp.usage.output_tokens)
         return "".join(block.text for block in resp.content if block.type == "text")
 
 
@@ -109,10 +123,7 @@ class BedrockLLM(LLM):
         resp = self._client.invoke_model(modelId=self.model_id, body=body)
         payload = json.loads(resp["body"].read())
         usage = payload.get("usage", {})
-        self.last_usage = {
-            "input_tokens": usage.get("input_tokens", 0),
-            "output_tokens": usage.get("output_tokens", 0),
-        }
+        self._record_usage(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
         return "".join(block["text"] for block in payload.get("content", []) if block.get("type") == "text")
 
 
@@ -171,10 +182,10 @@ class GeminiLLM(LLM):
             ),
         )
         usage = getattr(resp, "usage_metadata", None)
-        self.last_usage = {
-            "input_tokens": getattr(usage, "prompt_token_count", None) or 0,
-            "output_tokens": getattr(usage, "candidates_token_count", None) or 0,
-        }
+        self._record_usage(
+            getattr(usage, "prompt_token_count", None) or 0,
+            getattr(usage, "candidates_token_count", None) or 0,
+        )
         return resp.text or ""
 
 
@@ -189,7 +200,7 @@ class StubLLM(LLM):
     name = "stub:deterministic"
 
     def complete(self, system: str, prompt: str, max_tokens: int = 1500) -> str:
-        self.last_usage = {"input_tokens": 0, "output_tokens": 0}
+        self._record_usage(0, 0)
         return (
             "[STUB LLM — no working LLM credentials configured for the "
             "selected LLM_BACKEND, this is not a real model response]\n\n"

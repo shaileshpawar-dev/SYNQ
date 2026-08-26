@@ -93,6 +93,24 @@ class ToolCallRecord(BaseModel):
     error_message: str | None = None
 
 
+class LLMCallRecord(BaseModel):
+    """Observability record for one LLM completion call — the LLM-call
+    analogue of ToolCallRecord above. A single research run can involve
+    several real LLM calls (Tree-of-Thoughts branches + Debate all
+    reuse one LLM instance across multiple complete() calls), and each
+    one is recorded separately here rather than only the last, so
+    per-run token/cost totals can be summed correctly instead of
+    reflecting just the final call. `stage` identifies which reasoning
+    phase made the call (e.g. "direct", "tree_of_thoughts_branch_0",
+    "debate") for diagnosability without needing to change
+    tree_of_thoughts.py's own function signatures."""
+    model: str
+    stage: str
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+
+
 class FusedKnowledge(BaseModel):
     topic: str
     clusters: dict[str, list[Evidence]] = Field(default_factory=dict)
@@ -121,12 +139,19 @@ class ReflectionResult(BaseModel):
 
 
 class EvalScores(BaseModel):
-    """Phase 3 — real scores computed from this run's own pipeline state."""
+    """Phase 3 — real scores computed from this run's own pipeline state.
+    cost_usd/input_tokens/output_tokens/total_tokens are cumulative
+    across every LLM call this run made (summed from PipelineState.llm_calls),
+    not just the last one — see app.core.evaluation.evaluate()."""
     faithfulness: float | None = None
     hallucination_rate: float | None = None
     citation_accuracy: float | None = None
     latency_ms: int | None = None
     cost_usd: float | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    llm_call_count: int | None = None
 
 
 class SemanticMemory(BaseModel):
@@ -177,7 +202,8 @@ class PipelineState(BaseModel):
     reflection: ReflectionResult | None = None
     verification_loops: int = 0
     node_timings_ms: dict[str, int] = Field(default_factory=dict)
-    llm_usage: dict | None = None
+    llm_usage: dict | None = None  # most-recent-call-only; see llm_calls for cumulative per-run accounting
+    llm_calls: list[LLMCallRecord] = Field(default_factory=list)
     eval_scores: EvalScores | None = None
 
     final_report_markdown: str = ""
