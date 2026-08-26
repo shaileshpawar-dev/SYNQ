@@ -254,10 +254,28 @@ def get_graph():
     return _GRAPH
 
 
-def run_pipeline(query: str, user_id: str = "anonymous") -> PipelineState:
+def run_pipeline(query: str, user_id: str = "anonymous", *,
+                  run_id: str | None = None, on_stage=None) -> PipelineState:
+    """
+    Runs the full graph. `on_stage(node_name: str)` — optional, called
+    after each node completes — is how the async API (Phase 2) reports
+    real current_stage/progress to a polling client without the
+    pipeline itself knowing anything about jobs/HTTP.
+
+    Uses graph.stream(..., stream_mode="updates") rather than
+    graph.invoke() so those per-node callbacks are real (fired as each
+    node actually finishes), not simulated after the fact; the final
+    merged state is reconstructed from the same per-node partial
+    updates LangGraph would otherwise merge internally for .invoke().
+    """
     graph = get_graph()
-    initial = PipelineState(query=query, user_id=user_id)
-    final_state_dict = graph.invoke(initial)
-    final_state = PipelineState.model_validate(final_state_dict)
+    initial = PipelineState(query=query, user_id=user_id, **({"run_id": run_id} if run_id else {}))
+    state_dict = initial.model_dump()
+    for update in graph.stream(initial, stream_mode="updates"):
+        for node_name, partial in update.items():
+            state_dict.update(partial)
+            if on_stage:
+                on_stage(node_name)
+    final_state = PipelineState.model_validate(state_dict)
     get_trace_store().record(final_state)  # observability persistence
     return final_state
