@@ -136,6 +136,7 @@ async function renderDetail(runId) {
   detail.innerHTML = renderRunHeader(job, r) + renderPipeline(job, r) +
     (r.plan ? renderTaskGraph(r) : '') +
     (r.tool_calls ? renderToolCalls(r) : '') +
+    (r.llm_calls ? renderLLMCalls(r) : '') +
     (r.evidence ? renderEvidence(r) : '') +
     (r.verification ? renderVerification(r) : '') +
     renderMemory(r) +
@@ -220,6 +221,21 @@ function renderToolCalls(r) {
   </div>`;
 }
 
+function renderLLMCalls(r) {
+  const rows = r.llm_calls.map(c => `<tr>
+      <td class="mono">${c.model}</td>
+      <td>${c.stage}</td>
+      <td>${c.input_tokens}</td>
+      <td>${c.output_tokens}</td>
+      <td>$${c.cost_usd.toFixed(6)}</td>
+    </tr>`).join('');
+  return `<div class="card">
+    <h2>LLM Calls (${r.llm_calls.length})</h2>
+    <table><thead><tr><th>Model</th><th>Stage</th><th>Input tok</th><th>Output tok</th><th>Cost</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" class="muted">No LLM calls recorded (stub/template reasoning).</td></tr>'}</tbody></table>
+  </div>`;
+}
+
 function stanceBadge(stance) {
   if (stance === 'supporting') return `<span class="badge ok">supporting</span>`;
   if (stance === 'contradicting') return `<span class="badge err">contradicting</span>`;
@@ -288,7 +304,11 @@ function renderPerformance(r) {
       <td>${fmtMs(ms)}</td>
     </tr>`).join('');
   const ev = r.eval_scores || {};
-  const usage = r.llm_usage;
+  // Cumulative across every LLM call this run made (Tree-of-Thoughts
+  // branches + Debate can mean several real calls per run) — ev.cost_usd/
+  // input_tokens/output_tokens are pre-summed in eval_scores; r.llm_usage
+  // is deliberately NOT used here since it only ever reflects the last call.
+  const hasUsage = (ev.llm_call_count ?? 0) > 0;
   return `<div class="grid2">
     <div class="card">
       <h2>Per-Node Latency (total ${fmtMs(total)})</h2>
@@ -298,12 +318,13 @@ function renderPerformance(r) {
       <h2>Performance</h2>
       <div class="kv-row">
         <div class="kv"><b>Tool calls</b>${r.tool_call_count}</div>
+        <div class="kv"><b>LLM calls</b>${ev.llm_call_count ?? 0}</div>
         <div class="kv"><b>Verification attempts</b>${r.verification_loops}</div>
         <div class="kv"><b>Faithfulness</b>${ev.faithfulness ?? '—'}</div>
         <div class="kv"><b>Hallucination rate</b>${ev.hallucination_rate ?? '—'}</div>
         <div class="kv"><b>Citation accuracy</b>${ev.citation_accuracy ?? '—'}</div>
-        <div class="kv"><b>Estimated cost</b>$${(ev.cost_usd ?? 0).toFixed(4)}</div>
-        <div class="kv"><b>Token usage</b>${usage ? `${usage.input_tokens} in / ${usage.output_tokens} out` : 'n/a (stub LLM)'}</div>
+        <div class="kv"><b>Estimated cost (cumulative)</b>$${(ev.cost_usd ?? 0).toFixed(4)}</div>
+        <div class="kv"><b>Token usage (cumulative)</b>${hasUsage ? `${ev.input_tokens} in / ${ev.output_tokens} out / ${ev.total_tokens} total` : 'n/a (stub LLM)'}</div>
       </div>
     </div>
   </div>`;

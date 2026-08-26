@@ -93,6 +93,11 @@ def _build_result(state: PipelineState) -> dict:
          "latency_ms": t.latency_ms, "success": t.success, "error_category": t.error_category}
         for t in state.tool_calls
     ]
+    llm_calls = [
+        {"model": c.model, "stage": c.stage, "input_tokens": c.input_tokens,
+         "output_tokens": c.output_tokens, "cost_usd": c.cost_usd}
+        for c in state.llm_calls
+    ]
     plan = None
     if state.plan:
         plan = {
@@ -111,7 +116,8 @@ def _build_result(state: PipelineState) -> dict:
         "reasoning_strategy": state.reasoning_strategy,
         "tot_branch_scores": state.tot_branch_scores,
         "eval_scores": state.eval_scores.model_dump() if state.eval_scores else None,
-        "llm_usage": state.llm_usage,
+        "llm_usage": state.llm_usage,  # most-recent-call-only; see llm_calls/eval_scores for cumulative totals
+        "llm_calls": llm_calls,
         "node_timings_ms": state.node_timings_ms,
         "tool_call_count": len(state.tool_calls),
         "plan": plan,
@@ -204,7 +210,7 @@ def get_research_metrics(run_id: str) -> dict:
     job = _require_completed(run_id)
     r = job.result
     return {"run_id": run_id, "eval_scores": r["eval_scores"], "llm_usage": r["llm_usage"],
-            "node_timings_ms": r["node_timings_ms"],
+            "llm_calls": r["llm_calls"], "node_timings_ms": r["node_timings_ms"],
             "tool_call_count": r["tool_call_count"], "verification_loops": r["verification_loops"],
             "reasoning_strategy": r["reasoning_strategy"],
             "memories_retrieved_count": len(r["memories_retrieved"]),
