@@ -55,6 +55,8 @@ ResearchAgent  KnowledgeAgent    GitHubAgent      MathAgent      GraphRAGAgent  
  reranked,       reranked)                                         graph           — unverified in this sandbox,
  multi-hop)                                                        traversal)      see status)
    └───────────────┴──────────────────┴───────────────┴───────────────┴───────────────┘
+                    (every agent above calls a typed Tool via ToolRegistry.execute() —
+                     calculator/python_execute/sql_execute also registered, callable the same way)
                               ▼
                 fuse (real content-derived clustering + agreement/contradiction detection —
                        topic-agnostic, not a fixed taxonomy)
@@ -122,6 +124,27 @@ and an unrelated query (PostgreSQL/pgvector vs. vector DBs vs.
 knowledge graphs) now produces its own sensible, evidence-derived
 clusters instead of falling into a single "General" bucket.
 
+### Phase 1: real tool registry
+
+Every specialist agent previously embedded its own tool logic — raw
+`requests.get` calls, XML parsing, hybrid-search calls — directly in
+`specialists.py`, and "math" was two hardcoded numbers averaged
+regardless of what was asked. `app/tools/` now provides a typed `Tool`
+ABC (pydantic `Input`/`Output` models, real JSON schemas) and a
+`ToolRegistry` that owns registration/lookup/timeout-enforced
+execution and traces every call. Ten tools are registered:
+`calculator` (real ast-based safe-expression evaluator), `python_execute`
+(subprocess-sandboxed, import-allowlisted, real killable timeout),
+`sql_execute` (read-only by default, explicit trusted-write opt-in),
+`vector_search`/`documentation_search` (hybrid+multi-hop retrieval),
+`graph_search`, `memory_search`, `github_search`, `arxiv_search`,
+`web_search`. Agents now only shape a tool's structured output into
+`Evidence` — the retrieval/HTTP/compute logic itself lives in the
+tools, reachable through one consistent call site
+(`registry.execute(...)`), not duplicated per agent. 21 new tests in
+`tests/test_tools.py` cover registration, execution, timeouts, Python-
+sandbox safety, SQL safety, and tool-call tracing.
+
 ## Honest status: real vs. scaffold
 
 | Layer | Status |
@@ -136,7 +159,9 @@ clusters instead of falling into a single "General" bucket.
 | Four-tier memory (working/episodic/semantic/long-term) | ✅ Real, tested, but semantic tier is thin — currently tracks one aggregate fact (`dominant_intent`) per user, not general durable knowledge |
 | Evaluation layer (faithfulness, hallucination_rate, citation_accuracy, cost_usd, latency_ms) | ✅ Real, tested — computed from this run's own claims/evidence/token-usage, not synthetic |
 | Observability (per-node timings, agent call outcomes, reasoning strategy, persisted trace, dashboard) | ✅ Real, tested |
-| Tool registry (Python execution, SQL) | ❌ Not implemented — `math_agent` is one hardcoded arithmetic snippet, not a general sandboxed-execution tool |
+| Tool registry (10 tools: calculator, python_execute, sql_execute, vector_search, documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search) | ✅ Real, tested — `app/tools/`. Every specialist agent calls tools through `ToolRegistry.execute()`; no agent embeds HTTP/search/exec logic directly anymore. Every call is traced (`ToolCallRecord`: success/failure, latency, error category, sanitized input/output) regardless of outcome |
+| `python_execute` sandbox | ✅ Real — subprocess-isolated, AST import-allowlist, dunder-access rejection, real killable timeout. POSIX-only resource limits (CPU/memory caps don't apply on Windows — timeout is the enforced limit there). Documented honestly as layered defense, not a full OS-level sandbox |
+| `sql_execute` | ✅ Real — read-only (SELECT/WITH) by default with an explicit `allow_write=True` trusted mode; SQLite via a real VM-level progress-handler timeout, Postgres via `SET statement_timeout` (written, not exercised without a live Postgres server) |
 | ArxivAgent (live arXiv search) | ✅ **Live-verified this session** — `export.arxiv.org` was reachable from this dev machine (it wasn't from the original build sandbox); a manual run returned 4 real papers for a live query. Unit-tested against mocked responses too |
 | GitHubAgent (live GitHub search) | ⚠️ Real call made this session but returned 0 results ("no results or rate-limited") — inconclusive on this run; unauthenticated `api.github.com` has a low rate limit. Degrades gracefully either way |
 | WebSearchAgent (Claude server-side web_search) | ⚠️ Still not execution-verified — no `ANTHROPIC_API_KEY` configured on this dev machine either. Unit-tested against a mocked client only |
@@ -218,8 +243,6 @@ Tracked honestly rather than left implicit:
   `/research/{run_id}/evidence`, `/research/{run_id}/report`,
   `/research/{run_id}/metrics` from the target spec don't exist yet;
   `/research` is synchronous.
-- **Tool registry**: no sandboxed Python-execution tool, no SQL tool.
-  `math_agent` is a single hardcoded arithmetic snippet.
 - **Memory**: semantic tier is a single aggregate fact per user, not
   general durable knowledge extraction/consolidation.
 - **Dashboard**: still the minimal runs-table + trace-JSON view, not
