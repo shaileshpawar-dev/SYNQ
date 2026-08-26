@@ -27,8 +27,11 @@ done" at the bottom for exactly what hasn't been reached yet.
 pip install -r requirements.txt
 cp .env.example .env   # optional: add ANTHROPIC_API_KEY for real Claude reasoning
 uvicorn app.api.main:app --reload
-# then: curl -X POST localhost:8000/research -H 'content-type: application/json' \
-#         -d '{"query": "Compare vector databases, knowledge graphs, and relational stores for RAG, and recommend one"}'
+# then (async: returns run_id immediately, ~70ms, the run itself happens in the background):
+#   curl -X POST localhost:8000/research -H 'content-type: application/json' \
+#     -d '{"query": "Compare vector databases, knowledge graphs, and relational stores for RAG, and recommend one"}'
+#   curl localhost:8000/research/<run_id>/status   # poll until status=completed
+#   curl localhost:8000/research/<run_id>/report
 ```
 
 Without `ANTHROPIC_API_KEY` set, the reasoning stage runs on a labeled
@@ -36,7 +39,7 @@ deterministic template so the whole pipeline still works end-to-end —
 check `reasoning_model_used` in the response (`template:deterministic`
 vs `claude:claude-sonnet-5`) to see which path ran.
 
-Run tests: `pytest tests/ -v` (34/35 passing, 1 skipped without
+Run tests: `pytest tests/ -v` (68/69 passing, 1 skipped without
 `pgserver` — see "Dev environment notes" below; no external services
 required either way).
 
@@ -145,6 +148,25 @@ tools, reachable through one consistent call site
 `tests/test_tools.py` cover registration, execution, timeouts, Python-
 sandbox safety, SQL safety, and tool-call tracing.
 
+### Phase 2: asynchronous research API
+
+`POST /research` used to block the HTTP worker for the entire pipeline
+run. It now creates a `ResearchJob` (queued/running/completed/failed,
+tracked in a new `JobStore`) and returns `run_id` immediately —
+confirmed against a real `uvicorn` server, not just the test client:
+**74ms** response while the actual ~1.6s pipeline runs in a FastAPI
+`BackgroundTask`. `run_pipeline()` now streams via
+`graph.stream(stream_mode="updates")` instead of `graph.invoke()`, so
+`current_stage`/`progress` reported by `GET /research/{run_id}/status`
+reflect real per-node completion events, not a simulated progress bar
+— verified live: `intent(10%) → plan(20%) → run_agents → fuse → reason
+→ verify(60%) → reflect → memory → report(100%)`. New endpoints:
+`/research/{run_id}` (full state), `/status`, `/report`, `/evidence`,
+`/metrics` — each returns 409 rather than a fabricated 200 if the run
+hasn't completed yet. A pipeline exception becomes `status=failed` with
+a real error message on the job record, never a crashed API process.
+12 new tests in `tests/test_api_async.py`.
+
 ## Honest status: real vs. scaffold
 
 | Layer | Status |
@@ -153,7 +175,7 @@ sandbox safety, SQL safety, and tool-call tracing.
 | Content-derived knowledge fusion (topic-agnostic clustering + contradiction detection) | ✅ Real, tested — `app/core/fusion.py` |
 | Selective Tree-of-Thoughts + Debate | ✅ Real, tested, now actually wired into the graph (previously implemented but unreachable) |
 | Adaptive planner (intent-dependent agent selection) | ✅ Real, tested — `app/core/planner.py` |
-| FastAPI service (`/research`, `/health`, `/research/{run_id}/trace`, `/runs`, `/dashboard`) | ✅ Real, tested. ⚠️ Missing endpoints from the target spec: `/research/{run_id}` (state), `/research/{run_id}/status`, `/research/{run_id}/evidence`, `/research/{run_id}/report`, `/research/{run_id}/metrics`. `/research` runs synchronously (blocks on the LLM call) — no background execution yet |
+| FastAPI service — `/research` (async, 202+background), `/research/{run_id}` (+`/status`,`/report`,`/evidence`,`/metrics`,`/trace`), `/health`, `/runs`, `/dashboard` | ✅ Real, tested, all target-spec endpoints present. `POST /research` confirmed non-blocking against a real running server (74ms response, background run continues) |
 | GitHub Agent | ✅ Real live call to `api.github.com` |
 | Hybrid search, reranker, multi-hop, GraphRAG, parent-child retrieval, context compression | ✅ Real, tested — reranker is lexical, not neural (HF weights unreachable in the original build sandbox) |
 | Four-tier memory (working/episodic/semantic/long-term) | ✅ Real, tested, but semantic tier is thin — currently tracks one aggregate fact (`dominant_intent`) per user, not general durable knowledge |
@@ -239,10 +261,6 @@ the app normally — same adapter code path the tests exercise.
 
 Tracked honestly rather than left implicit:
 
-- **API surface**: `/research/{run_id}` (full state), `/research/{run_id}/status`,
-  `/research/{run_id}/evidence`, `/research/{run_id}/report`,
-  `/research/{run_id}/metrics` from the target spec don't exist yet;
-  `/research` is synchronous.
 - **Memory**: semantic tier is a single aggregate fact per user, not
   general durable knowledge extraction/consolidation.
 - **Dashboard**: still the minimal runs-table + trace-JSON view, not
@@ -260,7 +278,8 @@ Tracked honestly rather than left implicit:
 app/
   core/       # models, LangGraph graph, pipeline stages (intent, planner, hybrid_search, reranker, multihop, fusion, reasoning, tree_of_thoughts, verification, reflection, evaluation, report)
   agents/     # specialist agents (research, knowledge, github, math, graphrag, arxiv, websearch)
-  adapters/   # pluggable LLM (Claude/Bedrock/stub) / vector store (FAISS/pgvector) / graph store (NetworkX/Neo4j) / memory store (SQLite/Postgres) / trace store
+  adapters/   # pluggable LLM (Claude/Bedrock/stub) / vector store (FAISS/pgvector) / graph store (NetworkX/Neo4j) / memory store (SQLite/Postgres) / trace store / job store (async run lifecycle)
+  tools/      # Tool registry: calculator, python_execute, sql_execute, vector_search, documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
 tests/        # pytest suite — includes real (embedded) Postgres+pgvector integration tests (platform-dependent, see dev-environment note) and real HCL/YAML syntax validation, no Docker/cloud services required
 infra/        # Terraform draft (ECS/RDS/ALB+ACM/autoscaling/Secrets Manager/Bedrock IAM), HCL-syntax-validated, unapplied; backend.tf.example for remote state
