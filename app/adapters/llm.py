@@ -13,8 +13,19 @@ highest-value swap.
                   here and no AWS credentials are configured. Same
                   honesty pattern as the Neo4j adapter: interface and
                   request shape are real, the live call is unverified.
+  - GeminiLLM   : real code against Google's current official SDK
+                  (`google-genai`, imported as `from google import
+                  genai` — the package that superseded the deprecated
+                  `google-generativeai` client), selected via
+                  LLM_BACKEND=gemini. **Not execution-verified against
+                  the live Gemini API** — no GEMINI_API_KEY was
+                  available in this environment. Same honesty pattern
+                  as BedrockLLM: request/response shape verified
+                  against the real installed SDK (v2.20.0) and unit-
+                  tested with a mocked client, the live call itself is
+                  unverified.
   - StubLLM     : deterministic, zero-dependency fallback so the app
-                  still runs end-to-end without either credential set.
+                  still runs end-to-end without any credential set.
 
 The fallback is always clearly labeled in the pipeline trace
 (state.reasoning.model_used), never silently passed off as real.
@@ -103,6 +114,59 @@ class BedrockLLM(LLM):
         return "".join(block["text"] for block in payload.get("content", []) if block.get("type") == "text")
 
 
+class GeminiLLM(LLM):
+    """
+    Google Gemini backend — written against the current official SDK,
+    `google-genai` (NOT the deprecated `google-generativeai` package),
+    using its current non-deprecated interface:
+    `client.models.generate_content(...)` with a `GenerateContentConfig`
+    for system_instruction/max_output_tokens, and the response's `.text`
+    convenience property.
+
+    NOT execution-verified against the live Gemini API in this
+    environment: no GEMINI_API_KEY was available to test with. The
+    request/response shape was verified against the real installed SDK
+    (google-genai==2.20.0) — field names (system_instruction,
+    max_output_tokens, usage_metadata.prompt_token_count /
+    .candidates_token_count) were inspected directly off the installed
+    package's types, not guessed — and unit-tested with a mocked
+    client. Same honesty pattern as BedrockLLM elsewhere in this file:
+    interface is real, the live call itself is unverified.
+    """
+
+    def __init__(self, model: str | None = None):
+        from google import genai
+
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY not set")
+        self._client = genai.Client(api_key=api_key)
+        # gemini-2.5-flash: Google's own recommended default for fast,
+        # cost-effective multi-step/agentic tool-calling workloads.
+        # Override via GEMINI_MODEL (e.g. gemini-2.5-pro for harder
+        # reasoning, or a newer release) without touching this code.
+        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        self.name = f"gemini:{self.model}"
+
+    def complete(self, system: str, prompt: str, max_tokens: int = 1500) -> str:
+        from google.genai import types
+
+        resp = self._client.models.generate_content(
+            model=self.model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system,
+                max_output_tokens=max_tokens,
+            ),
+        )
+        usage = getattr(resp, "usage_metadata", None)
+        self.last_usage = {
+            "input_tokens": getattr(usage, "prompt_token_count", None) or 0,
+            "output_tokens": getattr(usage, "candidates_token_count", None) or 0,
+        }
+        return resp.text or ""
+
+
 class StubLLM(LLM):
     """
     Deterministic, zero-dependency fallback. Used automatically when no
@@ -116,10 +180,12 @@ class StubLLM(LLM):
     def complete(self, system: str, prompt: str, max_tokens: int = 1500) -> str:
         self.last_usage = {"input_tokens": 0, "output_tokens": 0}
         return (
-            "[STUB LLM — no ANTHROPIC_API_KEY configured, this is not a "
-            "real model response]\n\n"
+            "[STUB LLM — no working LLM credentials configured for the "
+            "selected LLM_BACKEND, this is not a real model response]\n\n"
             f"Prompt received ({len(prompt)} chars). Set ANTHROPIC_API_KEY "
-            "to get real Claude-generated reasoning here."
+            "(default backend), GEMINI_API_KEY (LLM_BACKEND=gemini), or AWS "
+            "credentials (LLM_BACKEND=bedrock) to get real LLM-generated "
+            "reasoning here."
         )
 
 
@@ -129,6 +195,11 @@ def get_llm() -> LLM:
     if backend == "bedrock":
         try:
             return BedrockLLM()
+        except Exception:
+            pass
+    elif backend == "gemini":
+        try:
+            return GeminiLLM()
         except Exception:
             pass
     elif os.environ.get("ANTHROPIC_API_KEY"):
