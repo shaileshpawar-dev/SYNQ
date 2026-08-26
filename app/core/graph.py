@@ -87,14 +87,21 @@ node_intent = timed_node("intent")(node_intent)
 def node_plan(state: PipelineState) -> dict:
     memory = get_memory_store()
     hints = memory.similar_past_queries(state.user_id, state.intent.primary_type.value)
-    profile = memory.get_semantic_profile(state.user_id)  # long-term/semantic tier read
+    profile = memory.get_semantic_profile(state.user_id)  # long-term profile tier read
+    relevant_memories = memory.retrieve_relevant_memories(state.user_id, state.query, limit=3)
+
     context_parts = []
     if hints:
         context_parts.append(f"{len(hints)} similar past quer{'y' if len(hints)==1 else 'ies'} found")
     if profile.get("dominant_intent"):
         context_parts.append(f"user's dominant intent historically: {profile['dominant_intent']}")
+    if relevant_memories:
+        context_parts.append(
+            "relevant prior findings: " +
+            "; ".join(f"{m.concept} ({m.statement[:100]})" for m in relevant_memories)
+        )
     plan = planner.build_plan(state.intent, memory_context="; ".join(context_parts))
-    return {"plan": plan}
+    return {"plan": plan, "retrieved_memories": relevant_memories}
 node_plan = timed_node("plan")(node_plan)
 
 
@@ -191,8 +198,30 @@ def node_memory(state: PipelineState) -> dict:
     store = get_memory_store()
     store.record(state.run_id, state.user_id, state.query,
                  state.intent.primary_type.value, state.intent.confidence)
-    store.consolidate(state.user_id)  # episodic -> semantic/long-term consolidation
-    return {}
+    store.consolidate(state.user_id)  # episodic -> long-term profile consolidation
+
+    consolidated = 0
+    fused = state.fused_knowledge
+    if fused:
+        cluster_names = [c for c in fused.clusters if c != "General / Cross-cutting"]
+        for cluster, evs in fused.clusters.items():
+            if cluster == "General / Cross-cutting" or not evs:
+                continue
+            corroborated = any(cluster in a for a in fused.agreements)
+            if len(evs) < 2 and not corroborated:
+                continue  # a single, uncorroborated claim isn't durable enough to consolidate
+            top_claim = max(evs, key=lambda e: e.confidence)
+            statement = (f"{len(evs)} evidence item(s) from {len({e.source for e in evs})} source(s); "
+                         f"representative finding: {top_claim.claim}")
+            avg_confidence = round(sum(e.confidence for e in evs) / len(evs), 3)
+            store.upsert_semantic_memory(
+                user_id=state.user_id, concept=cluster, statement=statement,
+                domain=state.intent.primary_type.value, source_run_id=state.run_id,
+                confidence=avg_confidence, provenance=[e.source for e in evs],
+                related_concepts=[c for c in cluster_names if c != cluster],
+            )
+            consolidated += 1
+    return {"semantic_memories_consolidated": consolidated}
 node_memory = timed_node("memory")(node_memory)
 
 

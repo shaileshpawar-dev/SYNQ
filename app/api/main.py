@@ -75,6 +75,8 @@ def _build_result(state: PipelineState) -> dict:
         "evidence": evidence,
         "agreements": fused.agreements if fused else [],
         "contradictions": fused.contradictions if fused else [],
+        "memories_retrieved": [m.model_dump() for m in state.retrieved_memories],
+        "semantic_memories_consolidated": state.semantic_memories_consolidated,
     }
 
 
@@ -156,7 +158,9 @@ def get_research_metrics(run_id: str) -> dict:
     r = job.result
     return {"run_id": run_id, "eval_scores": r["eval_scores"], "node_timings_ms": r["node_timings_ms"],
             "tool_call_count": r["tool_call_count"], "verification_loops": r["verification_loops"],
-            "reasoning_strategy": r["reasoning_strategy"]}
+            "reasoning_strategy": r["reasoning_strategy"],
+            "memories_retrieved_count": len(r["memories_retrieved"]),
+            "semantic_memories_consolidated": r["semantic_memories_consolidated"]}
 
 
 @app.get("/research/{run_id}/trace")
