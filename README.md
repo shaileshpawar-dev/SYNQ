@@ -39,7 +39,7 @@ deterministic template so the whole pipeline still works end-to-end —
 check `reasoning_model_used` in the response (`template:deterministic`
 vs `claude:claude-sonnet-5`) to see which path ran.
 
-Run tests: `pytest tests/ -v` (77/79 passing, 2 skipped without
+Run tests: `pytest tests/ -v` (110/112 passing, 2 skipped without
 `pgserver`/`terraform` on `PATH` — see "Dev environment notes" below;
 no external services required either way).
 
@@ -339,6 +339,46 @@ For a real standalone Postgres (e.g. the `postgres` service in
 `docker-compose.yml`, or RDS), set `POSTGRES_DSN`,
 `VECTOR_STORE_BACKEND=pgvector`, `MEMORY_STORE_BACKEND=postgres` and run
 the app normally — same adapter code path the tests exercise.
+
+## Release-readiness audit
+
+A full pass over the repo for bugs, security issues, inconsistencies,
+missing tests, and config/doc mismatches. Fixed: a real stored-XSS in
+the dashboard (the runs-list row rendered the user-supplied `query`
+unescaped into `innerHTML`, and the dashboard polls `/runs` every 5s
+automatically — now escaped, with a regression test); a real schema-
+migration gap in `TraceStore` (columns added after the table's original
+release had no `ALTER TABLE` path, so a pre-existing local
+`data/traces.db` would crash on the next write — now migrates, with a
+regression test that reproduces the old-schema scenario); `.env.example`
+was missing two env vars the code actually reads (`TOT_MAX_BRANCHES`,
+`SQL_TOOL_DEFAULT_DSN`); no `.dockerignore` existed, so a build from a
+working tree with local `__pycache__`/`.pyc` files would copy them into
+the image; `POSITIVE_MARKERS`/`NEGATIVE_MARKERS` were duplicated
+verbatim in three places (`fusion.py`, `reasoning.py`, and a private-
+name cross-import in `api/main.py`) — consolidated to one definition;
+`GitHubSearchTool`/`GitHubAgent` had zero dedicated tests despite being
+structurally identical to `ArxivAgent`/`WebSearchAgent`, both of which
+did; `JobStore` (including its progress-never-decreases clamping logic)
+was only exercised indirectly through the API layer; `PostgresMemoryStore`'s
+semantic-memory methods (Phase 3) had no test coverage at all, even
+under the existing `pgserver`-gated pattern other Postgres code uses —
+all seven closed with new tests (`tests/test_security.py`,
+`tests/test_job_store.py`, additions to `tests/test_tools.py`/
+`test_phase3.py`/`test_phase4.py`). The python_execute sandbox was also
+re-verified against 16 known restricted-exec escape patterns beyond the
+2 the original tests covered (dunder gadget chains, `globals()`/`vars()`,
+`getattr` bypass attempts, disallowed imports) — all correctly rejected.
+
+**One finding intentionally left as documentation, not code**: on a
+verification retry, `node_timings_ms` overwrites (doesn't accumulate)
+a re-run node's duration, so `total_latency_ms`/the dashboard's per-node
+latency sum slightly undercount total work done across a retry
+(reflects only the last attempt's per-node timings, not cumulative).
+Pre-existing behavior, low severity (retries are bounded and relatively
+rare), and fixing it properly means changing `node_timings_ms`'s shape
+— which ripples through `report.py`/`trace_store.py`/`dashboard.py`/
+`evaluation.py` for a cosmetic-only fix. Flagged rather than restructured.
 
 ## What's still not done
 
