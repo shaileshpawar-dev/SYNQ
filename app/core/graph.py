@@ -48,6 +48,7 @@ from app.core import (
 from app.core.hybrid_search import HybridRetriever
 from app.core.models import AgentResult, PipelineState
 from app.core.seed_corpus import SEED_DOCS
+from app.tools.registry_default import build_default_registry
 
 MAX_VERIFICATION_LOOPS = int(os.environ.get("MAX_VERIFICATION_LOOPS", "2"))
 TOT_MAX_BRANCHES = int(os.environ.get("TOT_MAX_BRANCHES", "3"))
@@ -100,15 +101,17 @@ node_plan = timed_node("plan")(node_plan)
 def node_run_agents(state: PipelineState) -> dict:
     store = get_vector_store()
     graph_store = get_graph_store()
+    memory_store = get_memory_store()
     _ensure_corpus_seeded(store, graph_store)
     retriever = HybridRetriever(store, store.all_docs())
+    registry = build_default_registry(retriever, graph_store, memory_store)
 
     agents = {
-        "research_agent": ResearchAgent(retriever),
-        "knowledge_agent": KnowledgeAgent(retriever),
+        "research_agent": ResearchAgent(),
+        "knowledge_agent": KnowledgeAgent(),
         "github_agent": GitHubAgent(),
         "math_agent": BenchmarkMathAgent(),
-        "graphrag_agent": GraphRAGAgent(graph_store),
+        "graphrag_agent": GraphRAGAgent(),
         "arxiv_agent": ArxivAgent(),
         "websearch_agent": WebSearchAgent(),
     }
@@ -116,11 +119,12 @@ def node_run_agents(state: PipelineState) -> dict:
 
     async def _run_all():
         return await asyncio.gather(*[
-            agents[t.assigned_agent].run(t, state.query) for t in gather_tasks
+            agents[t.assigned_agent].run(t, state.query, registry, state.run_id) for t in gather_tasks
         ])
 
     results: list[AgentResult] = asyncio.run(_run_all())
-    return {"agent_results": state.agent_results + results}
+    return {"agent_results": state.agent_results + results,
+            "tool_calls": state.tool_calls + registry.call_log}
 node_run_agents = timed_node("run_agents")(node_run_agents)
 
 

@@ -37,6 +37,8 @@ class TraceStore:
                     finished_at TEXT,
                     node_timings_ms TEXT NOT NULL,
                     agent_calls TEXT NOT NULL,
+                    tool_calls TEXT NOT NULL DEFAULT '[]',
+                    tool_call_count INTEGER NOT NULL DEFAULT 0,
                     verification_loops INTEGER NOT NULL,
                     reasoning_model_used TEXT,
                     reasoning_strategy TEXT,
@@ -63,17 +65,27 @@ class TraceStore:
             }
             for r in state.agent_results
         ]
+        tool_calls = [
+            {
+                "tool_name": t.tool_name, "agent": t.agent, "task_id": t.task_id,
+                "latency_ms": t.latency_ms, "success": t.success,
+                "error_category": t.error_category,
+            }
+            for t in state.tool_calls
+        ]
         eval_scores = state.eval_scores
         with closing(sqlite3.connect(self._db_path)) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO traces "
                 "(run_id, query, started_at, finished_at, node_timings_ms, agent_calls, "
+                "tool_calls, tool_call_count, "
                 "verification_loops, reasoning_model_used, reasoning_strategy, faithfulness, hallucination_rate, "
                 "citation_accuracy, confidence, cost_usd, total_latency_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     state.run_id, state.query, state.started_at, state.finished_at,
                     json.dumps(state.node_timings_ms), json.dumps(agent_calls),
+                    json.dumps(tool_calls), len(tool_calls),
                     state.verification_loops,
                     state.reasoning.model_used if state.reasoning else None,
                     state.reasoning_strategy,
@@ -96,6 +108,7 @@ class TraceStore:
             d = dict(row)
             d["node_timings_ms"] = json.loads(d["node_timings_ms"])
             d["agent_calls"] = json.loads(d["agent_calls"])
+            d["tool_calls"] = json.loads(d["tool_calls"])
             return d
 
     def list_recent(self, limit: int = 20) -> list[dict]:
@@ -103,7 +116,8 @@ class TraceStore:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT run_id, query, started_at, finished_at, verification_loops, "
-                "reasoning_model_used, reasoning_strategy, faithfulness, confidence, cost_usd, total_latency_ms "
+                "reasoning_model_used, reasoning_strategy, faithfulness, confidence, cost_usd, total_latency_ms, "
+                "tool_call_count "
                 "FROM traces ORDER BY started_at DESC LIMIT ?", (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
