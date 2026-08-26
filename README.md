@@ -39,7 +39,7 @@ deterministic template so the whole pipeline still works end-to-end —
 check `reasoning_model_used` in the response (`template:deterministic`
 vs `claude:claude-sonnet-5`) to see which path ran.
 
-Run tests: `pytest tests/ -v` (75/76 passing, 1 skipped without
+Run tests: `pytest tests/ -v` (77/78 passing, 1 skipped without
 `pgserver` — see "Dev environment notes" below; no external services
 required either way).
 
@@ -192,6 +192,24 @@ zero cross-user leakage, and correct merging. 7 new tests in
 `tests/test_semantic_memory.py`; the pre-existing long-term-profile
 (`dominant_intent`) tier is unchanged.
 
+### Phase 4: research control center dashboard
+
+`/dashboard` was a minimal runs-table + raw-trace-JSON view. It's now a
+real research control center — run summary, pipeline stage flow with
+per-node timing, task dependency graph, tool calls, evidence (with a
+derived supporting/contradicting/neutral stance and a citation ID),
+verification, memory, performance, and the rendered final report — all
+reading off endpoints that already return real data (no new fabricated
+metrics; the evidence `stance` is derived from fusion.py's own
+positive/negative-framing markers, not invented). In-progress runs poll
+and re-render live. Manually verified end-to-end against a real
+`uvicorn` server with two different runs (DOM text extraction, since
+screenshot compositing wasn't available in this dev environment) —
+every section showed accurate data, including correctly distinguishing
+a `direct` vs. `tree_of_thoughts+debate` reasoning run. Still a single
+self-contained HTML page with no external CSS/JS dependency, matching
+the rest of this project's offline-first posture.
+
 ## Honest status: real vs. scaffold
 
 | Layer | Status |
@@ -286,9 +304,6 @@ the app normally — same adapter code path the tests exercise.
 
 Tracked honestly rather than left implicit:
 
-- **Dashboard**: still the minimal runs-table + trace-JSON view, not
-  the target spec's fuller "research control center" (agent graph
-  visualization, evidence support/contradiction view, etc.).
 - **Infra execution**: Docker Compose and Terraform remain
   syntax-validated only — never actually run in this environment.
 - **Evaluation breadth**: retrieval-quality, planning-efficiency, and
