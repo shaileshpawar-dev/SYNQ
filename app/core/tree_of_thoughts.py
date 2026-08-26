@@ -21,6 +21,7 @@ argument text) so it always runs end-to-end.
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from app.adapters.llm import LLM
@@ -89,13 +90,18 @@ def generate_tree_of_thoughts(fused: FusedKnowledge, requires_recommendation: bo
     return branches[best_idx], scores
 
 
-def debate(leading: ReasoningOutput, fused: FusedKnowledge, llm: LLM) -> ReasoningOutput:
+def debate(leading: ReasoningOutput, fused: FusedKnowledge, llm: LLM, run_id: str = "") -> ReasoningOutput:
     """
     Two stances argue using only the existing evidence pool; a judge
     pass folds real objections into the final recommendation_rationale.
     Returns a new ReasoningOutput with an updated rationale — claims and
     comparison_table are untouched (debate refines the recommendation's
     framing, it doesn't re-derive the evidence).
+
+    `run_id` is optional and purely for log correlation (see the
+    except block below) — passing it doesn't change the debate logic
+    itself, and omitting it (the default) is fully backward compatible
+    with any other caller.
     """
     if not leading.recommendation:
         return leading  # nothing to debate if no recommendation was requested
@@ -145,7 +151,19 @@ def debate(leading: ReasoningOutput, fused: FusedKnowledge, llm: LLM) -> Reasoni
         match = re.search(r"\{.*\}", raw, re.DOTALL)
         data = json.loads(match.group(0) if match else raw)
         final_rationale = data.get("final_rationale", leading.recommendation_rationale)
-    except Exception:
+    except Exception as e:
+        # Graceful fallback is preserved below (unchanged) — this just makes
+        # the *reason* diagnosable from logs instead of only the generic
+        # "[debate pass failed]" marker in the report, same gap fixed in
+        # reasoning.py's own LLM-failure handler. Deliberately logs only
+        # identifying/diagnostic context (run_id, provider/model, exception
+        # type, and a length-capped exception message) — never the prompt,
+        # the evidence summary, or the raw LLM response, all of which can
+        # carry retrieved (untrusted) content.
+        logging.getLogger(__name__).warning(
+            "debate pass failed run_id=%s model=%s: %s: %s",
+            run_id or "unknown", llm.name, type(e).__name__, str(e)[:300],
+        )
         final_rationale = leading.recommendation_rationale + " [debate pass failed; original rationale kept]"
 
     return ReasoningOutput(
