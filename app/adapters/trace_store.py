@@ -39,6 +39,7 @@ class TraceStore:
                     agent_calls TEXT NOT NULL,
                     verification_loops INTEGER NOT NULL,
                     reasoning_model_used TEXT,
+                    reasoning_strategy TEXT,
                     faithfulness REAL,
                     hallucination_rate REAL,
                     citation_accuracy REAL,
@@ -67,14 +68,15 @@ class TraceStore:
             conn.execute(
                 "INSERT OR REPLACE INTO traces "
                 "(run_id, query, started_at, finished_at, node_timings_ms, agent_calls, "
-                "verification_loops, reasoning_model_used, faithfulness, hallucination_rate, "
+                "verification_loops, reasoning_model_used, reasoning_strategy, faithfulness, hallucination_rate, "
                 "citation_accuracy, confidence, cost_usd, total_latency_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     state.run_id, state.query, state.started_at, state.finished_at,
                     json.dumps(state.node_timings_ms), json.dumps(agent_calls),
                     state.verification_loops,
                     state.reasoning.model_used if state.reasoning else None,
+                    state.reasoning_strategy,
                     eval_scores.faithfulness if eval_scores else None,
                     eval_scores.hallucination_rate if eval_scores else None,
                     eval_scores.citation_accuracy if eval_scores else None,
@@ -101,7 +103,7 @@ class TraceStore:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT run_id, query, started_at, finished_at, verification_loops, "
-                "reasoning_model_used, faithfulness, confidence, cost_usd, total_latency_ms "
+                "reasoning_model_used, reasoning_strategy, faithfulness, confidence, cost_usd, total_latency_ms "
                 "FROM traces ORDER BY started_at DESC LIMIT ?", (limit,),
             ).fetchall()
             return [dict(r) for r in rows]

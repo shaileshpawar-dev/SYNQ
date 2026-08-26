@@ -125,6 +125,8 @@ class PipelineState(BaseModel):
     agent_results: list[AgentResult] = Field(default_factory=list)
     fused_knowledge: FusedKnowledge | None = None
     reasoning: ReasoningOutput | None = None
+    reasoning_strategy: str = "direct"  # "direct" | "tree_of_thoughts+debate" — observability, not hidden chain-of-thought
+    tot_branch_scores: list[float] = Field(default_factory=list)
     verification: VerificationResult | None = None
     reflection: ReflectionResult | None = None
     verification_loops: int = 0

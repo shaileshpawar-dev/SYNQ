@@ -42,6 +42,7 @@ from app.core import (
     reasoning,
     reflection,
     report,
+    tree_of_thoughts,
     verification,
 )
 from app.core.hybrid_search import HybridRetriever
@@ -49,6 +50,7 @@ from app.core.models import AgentResult, PipelineState
 from app.core.seed_corpus import SEED_DOCS
 
 MAX_VERIFICATION_LOOPS = int(os.environ.get("MAX_VERIFICATION_LOOPS", "2"))
+TOT_MAX_BRANCHES = int(os.environ.get("TOT_MAX_BRANCHES", "3"))
 
 
 def timed_node(name: str):
@@ -128,10 +130,29 @@ def node_fuse(state: PipelineState) -> dict:
 node_fuse = timed_node("fuse")(node_fuse)
 
 
+def _real_cluster_count(fused) -> int:
+    return len([c for c, evs in fused.clusters.items() if c != "General / Cross-cutting" and evs])
+
+
 def node_reason(state: PipelineState) -> dict:
     llm = get_llm()
-    out = reasoning.reason(state.fused_knowledge, state.intent.requires_recommendation, llm)
-    return {"reasoning": out, "llm_usage": llm.last_usage}
+    requires_recommendation = state.intent.requires_recommendation
+    fused = state.fused_knowledge
+
+    # Selective multi-path reasoning: only worth the extra LLM calls when a
+    # recommendation is actually being asked for AND there are genuinely
+    # multiple candidate topics to weigh against each other — a one-cluster
+    # or comparison-only query gets the cheap direct path.
+    if requires_recommendation and _real_cluster_count(fused) >= 2:
+        best, scores = tree_of_thoughts.generate_tree_of_thoughts(
+            fused, requires_recommendation, llm, reasoning.reason, n_branches=TOT_MAX_BRANCHES,
+        )
+        out = tree_of_thoughts.debate(best, fused, llm)
+        return {"reasoning": out, "llm_usage": llm.last_usage,
+                "reasoning_strategy": "tree_of_thoughts+debate", "tot_branch_scores": scores}
+
+    out = reasoning.reason(fused, requires_recommendation, llm)
+    return {"reasoning": out, "llm_usage": llm.last_usage, "reasoning_strategy": "direct"}
 node_reason = timed_node("reason")(node_reason)
 
 
@@ -175,6 +196,7 @@ def node_report(state: PipelineState) -> dict:
     md = report.build_report(
         state.run_id, state.query, state.verification_loops,
         state.fused_knowledge, state.reasoning, state.verification, state.reflection,
+        state.reasoning_strategy,
     )
     total_latency_ms = sum(state.node_timings_ms.values())
     eval_scores = evaluation.evaluate(
