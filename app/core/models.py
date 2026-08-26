@@ -73,6 +73,26 @@ class AgentResult(BaseModel):
     error: str | None = None
 
 
+class ToolCallRecord(BaseModel):
+    """Observability record for one tool invocation, produced by
+    app.tools.registry.ToolRegistry. Defined here (the shared state-
+    contracts module) rather than in app.tools so both app.core.graph and
+    app.tools can depend on one canonical type instead of two identical
+    ones drifting apart."""
+    run_id: str
+    task_id: str
+    agent: str
+    tool_name: str
+    input_summary: str
+    output_summary: str
+    started_at: str
+    finished_at: str
+    latency_ms: int
+    success: bool
+    error_category: str | None = None
+    error_message: str | None = None
+
+
 class FusedKnowledge(BaseModel):
     topic: str
     clusters: dict[str, list[Evidence]] = Field(default_factory=dict)
@@ -123,6 +143,7 @@ class PipelineState(BaseModel):
     intent: Intent | None = None
     plan: ResearchPlan | None = None
     agent_results: list[AgentResult] = Field(default_factory=list)
+    tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     fused_knowledge: FusedKnowledge | None = None
     reasoning: ReasoningOutput | None = None
     reasoning_strategy: str = "direct"  # "direct" | "tree_of_thoughts+debate" — observability, not hidden chain-of-thought
