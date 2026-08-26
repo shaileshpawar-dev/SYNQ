@@ -47,6 +47,33 @@ jobs:
       - name: Build image
         run: docker build -t airw:ci .
 
+  # Real terraform validate (schema-aware — catches type errors, missing
+  # required arguments, invalid attribute references) against the actual
+  # AWS provider schema. No AWS credentials needed: `-backend=false` skips
+  # remote state, and validate never touches a real account (that's
+  # `plan`/`apply`, deliberately not run here — see the manual `deploy`
+  # job below). This runs for real in GitHub Actions even though it
+  # couldn't run in the original offline build sandbox (no
+  # registry.terraform.io reachability there) — see README's infra
+  # section for where it *was* verified from (a dev machine with
+  # internet access, same commands as here).
+  terraform-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+      - name: terraform fmt -check
+        working-directory: infra
+        run: terraform fmt -check -recursive
+      - name: terraform init (no backend)
+        working-directory: infra
+        run: terraform init -backend=false
+      - name: terraform validate
+        working-directory: infra
+        run: terraform validate
+
   # Manual-only (workflow_dispatch with deploy=true). Not wired to push —
   # deploying on every push to main is a decision for you to opt into
   # deliberately, not a default this scaffold should assume.
@@ -57,7 +84,7 @@ jobs:
   # scaffold — this job will fail until you set them.
   deploy:
     runs-on: ubuntu-latest
-    needs: [test, docker-build]
+    needs: [test, docker-build, terraform-validate]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
     permissions:
       id-token: write
