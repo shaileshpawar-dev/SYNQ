@@ -39,9 +39,9 @@ deterministic template so the whole pipeline still works end-to-end —
 check `reasoning_model_used` in the response (`template:deterministic`
 vs `claude:claude-sonnet-5`) to see which path ran.
 
-Run tests: `pytest tests/ -v` (77/78 passing, 1 skipped without
-`pgserver` — see "Dev environment notes" below; no external services
-required either way).
+Run tests: `pytest tests/ -v` (77/79 passing, 2 skipped without
+`pgserver`/`terraform` on `PATH` — see "Dev environment notes" below;
+no external services required either way).
 
 ## Architecture (current)
 
@@ -210,6 +210,41 @@ a `direct` vs. `tree_of_thoughts+debate` reasoning run. Still a single
 self-contained HTML page with no external CSS/JS dependency, matching
 the rest of this project's offline-first posture.
 
+### Phase 5: infrastructure validation
+
+Previously "HCL syntax-parsed, never run through `terraform validate`"
+— genuinely upgraded this session. Neither Docker nor a system-wide
+package manager install were available (no Docker daemon; Chocolatey
+needed admin rights this session doesn't have), but a standalone
+terraform binary is just a ~120MB zip with no installer, so it was
+downloaded directly from `releases.hashicorp.com` (reachable from this
+dev machine, unlike the original build sandbox) into a local scratch
+directory. `terraform fmt -check` found real alignment inconsistencies
+in `main.tf`, fixed by `terraform fmt` itself (whitespace-only). `terraform
+init -backend=false` successfully downloaded the real `hashicorp/aws`
+provider from the registry (also unreachable from the original
+sandbox) and `terraform validate` passed — genuine schema-aware
+validation against real AWS resource schemas, not just syntax parsing.
+Added as a real CI job (`terraform-validate` in
+`.github/workflows/ci.yml`, using `hashicorp/setup-terraform`, no AWS
+credentials required — `validate` never touches a real account) and as
+a pytest test that skips gracefully when no `terraform` binary is on
+`PATH` (same pattern as the existing `pgserver`-dependent Postgres
+tests) but ran for real this session.
+
+**Explicitly not done, and why**: `terraform plan`/`apply` were not
+run — no AWS credentials are configured in this environment, and
+running `apply` requires the kind of explicit authorization this
+session doesn't have; per the project's own ground rules, infrastructure
+prepared and validated is not the same claim as infrastructure
+deployed. Docker build/run remain unverified — installing Docker
+Desktop requires WSL2 or Hyper-V (neither present) and a system
+reboot, judged too disruptive to perform unattended for a validation
+step. If you have Docker locally: `docker build -t synq .` and `docker
+compose config` are the two commands to run next; both are expected to
+work based on manual review, but "expected to work" and "verified" are
+different claims and this README says which is which throughout.
+
 ## Honest status: real vs. scaffold
 
 | Layer | Status |
@@ -233,10 +268,10 @@ the rest of this project's offline-first posture.
 | Vector store: pgvector | ✅ Real — execution-verified against a real Postgres 16 + pgvector via the `pgserver` embedded-Postgres package (see dev-environment note: not re-verifiable on this Windows/Python 3.13 dev machine specifically, `pgserver` has no wheel for it) |
 | Memory store: Postgres | ✅ Real, same verification path/caveat as above |
 | AWS Bedrock swap-in | ⚠️ Real code against boto3's documented request/response shape, unit-tested with a mocked client. Not execution-verified against a live AWS account |
-| Docker / docker-compose | ⚠️ Written, YAML-syntax-validated for real, not execution-verified as a running stack (no Docker daemon exercised this session) |
-| Terraform / ECS / RDS / ALB+ACM / Autoscaling / Bedrock IAM | ⚠️ HCL-syntax-validated for real (`python-hcl2`), never run through `terraform validate`/`plan`/`apply` against a real AWS account |
+| Docker / docker-compose | ⚠️ Written, YAML-syntax-validated for real, still not execution-verified as a running stack — no Docker daemon available in this dev environment, and installing one (Docker Desktop needs WSL2 or Hyper-V, neither present, and a reboot) was judged too disruptive to do unattended. `docker build`/`docker compose up` remain genuinely unverified |
+| Terraform / ECS / RDS / ALB+ACM / Autoscaling / Bedrock IAM | ✅ **Real `terraform fmt` + `init` + `validate` passed** — a real terraform 1.15.9 binary (downloaded directly from releases.hashicorp.com; neither Docker nor a system-wide Chocolatey install were available/permitted here), schema-validated against the actual `hashicorp/aws` provider (not just HCL syntax parsing — this catches type errors and invalid attribute references python-hcl2 can't). `terraform fmt` found and fixed real alignment issues. This also now runs for real in CI on every push (`.github/workflows/ci.yml`'s `terraform-validate` job) — the original build sandbox couldn't do this at all (no `registry.terraform.io` reachability to download the provider); this dev machine and GitHub Actions both can. **`terraform plan`/`apply` still deliberately not run** — no AWS credentials are configured, and running `apply` requires explicit authorization this session didn't have |
 | Neo4j (managed) | Deliberately not a Terraform resource — no first-class AWS provider support; Neo4j Aura or self-hosted EC2, documented in `infra/main.tf`, not provisioned |
-| CI (GitHub Actions) | ✅ Test/lint/docker-build jobs run for real once pushed. Manual-only `deploy` job — correctly written but will fail until AWS OIDC + Terraform secrets are configured |
+| CI (GitHub Actions) | ✅ Test/lint/docker-build/terraform-validate jobs run for real once pushed. Manual-only `deploy` job — correctly written but will fail until AWS OIDC + Terraform secrets are configured |
 
 ## Dev environment notes
 
@@ -253,10 +288,15 @@ things that follow from that, both disclosed rather than hidden:
   (Linux) build sandbox — this is a local test-environment gap, not a
   code regression. Run `tests/test_phase4.py` on Linux/WSL/CI (where
   `pgserver` has a wheel) to re-verify directly.
-- Docker/Terraform execution (`docker compose up`, `terraform plan`)
-  were not attempted this session — no Docker daemon or AWS
-  credentials were available. Both remain at "syntax-validated,
-  unapplied" status, same as before.
+- `terraform fmt`/`init`/`validate` *were* run this session, for real
+  — see "Phase 5" above for how (a standalone binary, no installer).
+  `docker build`/`docker compose up` were not — no Docker daemon is
+  available on this Windows dev machine, and neither is WSL2/Hyper-V
+  (Docker Desktop's prerequisites), so installing one would mean a
+  system-level change + reboot this session judged too disruptive to
+  make unattended. `terraform plan`/`apply` also weren't attempted — no
+  AWS credentials are configured, and that step needs explicit
+  authorization this session doesn't have.
 
 ## Cost tracking note
 
@@ -304,8 +344,12 @@ the app normally — same adapter code path the tests exercise.
 
 Tracked honestly rather than left implicit:
 
-- **Infra execution**: Docker Compose and Terraform remain
-  syntax-validated only — never actually run in this environment.
+- **Docker execution**: `docker build`/`docker compose up` remain
+  unverified — no Docker daemon available in this dev environment (see
+  "Dev environment notes").
+- **AWS deployment**: Terraform is now real-validated (`fmt`/`init`/
+  `validate` all passed), but `plan`/`apply` were never run — no AWS
+  account is provisioned against this configuration.
 - **Evaluation breadth**: retrieval-quality, planning-efficiency, and
   tool-usage-quality metrics from the target spec aren't computed yet
   (only faithfulness/hallucination/citation-accuracy/cost/latency are).
