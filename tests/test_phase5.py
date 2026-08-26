@@ -118,3 +118,34 @@ def test_docker_compose_yaml_is_valid():
         data = yaml.safe_load(f)  # raises on syntax errors
     assert "services" in data
     assert {"app", "postgres", "neo4j"} <= set(data["services"].keys())
+
+
+def test_terraform_validate_when_binary_available():
+    """SYNQ Phase 5 — genuine terraform validate (schema-aware against the
+    real AWS provider, catching type errors and invalid attribute
+    references that pure HCL syntax parsing can't) when a `terraform`
+    binary is reachable on PATH. Skips gracefully otherwise — this
+    couldn't run at all in the original offline build sandbox (no
+    registry.terraform.io reachability there to download the provider);
+    it's real when run somewhere with internet access (this repo's CI
+    now runs it as a dedicated job via hashicorp/setup-terraform — see
+    .github/workflows/ci.yml)."""
+    import shutil
+    import subprocess
+
+    terraform_bin = shutil.which("terraform")
+    if not terraform_bin:
+        pytest.skip("terraform binary not on PATH — see .github/workflows/ci.yml for where this runs for real")
+
+    infra_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "infra")
+    fmt = subprocess.run([terraform_bin, "fmt", "-check", "-recursive"], cwd=infra_dir,
+                          capture_output=True, text=True, timeout=30)
+    assert fmt.returncode == 0, f"terraform fmt found unformatted files:\n{fmt.stdout}"
+
+    init = subprocess.run([terraform_bin, "init", "-backend=false"], cwd=infra_dir,
+                           capture_output=True, text=True, timeout=120)
+    assert init.returncode == 0, f"terraform init failed:\n{init.stdout}\n{init.stderr}"
+
+    validate = subprocess.run([terraform_bin, "validate"], cwd=infra_dir,
+                               capture_output=True, text=True, timeout=30)
+    assert validate.returncode == 0, f"terraform validate failed:\n{validate.stdout}\n{validate.stderr}"
