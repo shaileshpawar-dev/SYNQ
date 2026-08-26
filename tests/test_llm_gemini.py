@@ -1,0 +1,201 @@
+"""
+GeminiLLM tests — adds Google Gemini as a third LLM provider alongside
+ClaudeLLM/BedrockLLM.
+
+No real API call is made anywhere in this file: genai.Client is always
+mocked (google-genai *is* a real installed dependency here — the
+request shape is being checked against its real types — only the
+network call itself is mocked, same pattern test_phase4.py already
+uses for BedrockLLM against boto3).
+
+Deliberately NOT in test_phase4.py: that whole module is gated behind
+`pytest.importorskip("pgserver", ...)` at import time (needed for its
+Postgres integration tests), which means its existing BedrockLLM
+dispatch tests also skip on any machine without pgserver — this file
+stays independent of that gate so Gemini's tests actually run here.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+import pytest
+
+from app.adapters.llm import BedrockLLM, ClaudeLLM, GeminiLLM, StubLLM, get_llm
+
+
+def _fake_gemini_response(text: str, prompt_tokens: int | None = 12, output_tokens: int | None = 34):
+    usage = None
+    if prompt_tokens is not None or output_tokens is not None:
+        usage = SimpleNamespace(prompt_token_count=prompt_tokens, candidates_token_count=output_tokens)
+    return SimpleNamespace(text=text, usage_metadata=usage)
+
+
+# ---------------------------------------------------------------------------
+# Construction
+# ---------------------------------------------------------------------------
+
+def test_gemini_llm_construction_uses_configured_model(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-pro")
+    with patch("google.genai.Client") as mock_client_cls:
+        llm = GeminiLLM()
+    assert llm.name == "gemini:gemini-2.5-pro"
+    assert llm.model == "gemini-2.5-pro"
+    mock_client_cls.assert_called_once_with(api_key="fake-key")
+
+
+def test_gemini_llm_defaults_to_flash_when_model_unset(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    with patch("google.genai.Client"):
+        llm = GeminiLLM()
+    assert llm.model == "gemini-2.5-flash"
+    assert llm.name == "gemini:gemini-2.5-flash"
+
+
+def test_gemini_llm_missing_api_key_raises(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        GeminiLLM()
+
+
+# ---------------------------------------------------------------------------
+# complete() — mocked call, response parsing, usage extraction
+# ---------------------------------------------------------------------------
+
+def test_gemini_llm_complete_returns_text_and_calls_correct_shape(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = _fake_gemini_response("Gemini-backed reasoning output.")
+
+    with patch("google.genai.Client", return_value=mock_client):
+        llm = GeminiLLM()
+        result = llm.complete("system prompt", "user prompt", max_tokens=800)
+
+    assert result == "Gemini-backed reasoning output."
+
+    call_kwargs = mock_client.models.generate_content.call_args.kwargs
+    assert call_kwargs["model"] == "gemini-2.5-flash"
+    assert call_kwargs["contents"] == "user prompt"
+    config = call_kwargs["config"]
+    assert config.system_instruction == "system prompt"
+    assert config.max_output_tokens == 800
+
+
+def test_gemini_llm_populates_last_usage_from_usage_metadata(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = _fake_gemini_response(
+        "text", prompt_tokens=120, output_tokens=45)
+
+    with patch("google.genai.Client", return_value=mock_client):
+        llm = GeminiLLM()
+        llm.complete("sys", "prompt")
+
+    assert llm.last_usage == {"input_tokens": 120, "output_tokens": 45}
+
+
+def test_gemini_llm_usage_extraction_degrades_gracefully_when_metadata_missing(monkeypatch):
+    """Real API behavior: usage_metadata can be absent/None for some
+    response types. Must not crash — falls back to zeros, same
+    'zero when there's nothing to report' pattern evaluation.py already
+    uses elsewhere for cost_usd."""
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = _fake_gemini_response(
+        "text", prompt_tokens=None, output_tokens=None)
+
+    with patch("google.genai.Client", return_value=mock_client):
+        llm = GeminiLLM()
+        llm.complete("sys", "prompt")
+
+    assert llm.last_usage == {"input_tokens": 0, "output_tokens": 0}
+
+
+def test_gemini_llm_handles_missing_text_gracefully(monkeypatch):
+    """A safety-blocked or empty-candidate response can have text=None."""
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = SimpleNamespace(text=None, usage_metadata=None)
+
+    with patch("google.genai.Client", return_value=mock_client):
+        llm = GeminiLLM()
+        result = llm.complete("sys", "prompt")
+
+    assert result == ""
+
+
+# ---------------------------------------------------------------------------
+# get_llm() factory routing
+# ---------------------------------------------------------------------------
+
+def test_get_llm_dispatches_to_gemini_when_configured(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    with patch("google.genai.Client"):
+        llm = get_llm()
+    assert isinstance(llm, GeminiLLM)
+    assert llm.name.startswith("gemini:")
+
+
+def test_get_llm_falls_back_to_stub_when_gemini_backend_has_no_api_key(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "gemini")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    llm = get_llm()
+    assert isinstance(llm, StubLLM)
+    assert llm.name == "stub:deterministic"
+
+
+def test_get_llm_falls_back_to_stub_when_gemini_client_construction_fails(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    with patch("google.genai.Client", side_effect=Exception("network unreachable")):
+        llm = get_llm()
+    assert isinstance(llm, StubLLM)
+
+
+def test_get_llm_gemini_backend_does_not_fall_through_to_anthropic(monkeypatch):
+    """Matches BedrockLLM's existing precedent: if the explicitly-selected
+    backend's own construction fails, get_llm() goes straight to StubLLM
+    rather than silently trying a different provider whose key happens
+    to also be set — the selected backend is what the caller asked for."""
+    monkeypatch.setenv("LLM_BACKEND", "gemini")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fake-anthropic-key")
+    llm = get_llm()
+    assert isinstance(llm, StubLLM)
+
+
+# ---------------------------------------------------------------------------
+# Existing Anthropic/Bedrock behavior preserved (release-audit discipline:
+# a provider addition must not change dispatch for the other two)
+# ---------------------------------------------------------------------------
+
+def test_get_llm_still_defaults_to_anthropic_when_backend_unset(monkeypatch):
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fake-key")
+    with patch("anthropic.Anthropic"):
+        llm = get_llm()
+    assert isinstance(llm, ClaudeLLM)
+
+
+def test_get_llm_still_falls_back_to_stub_with_no_credentials_at_all(monkeypatch):
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    llm = get_llm()
+    assert isinstance(llm, StubLLM)
+
+
+def test_get_llm_still_dispatches_to_bedrock_when_configured(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "bedrock")
+    with patch("boto3.client") as mock_boto:
+        mock_boto.return_value = MagicMock()
+        llm = get_llm()
+    assert isinstance(llm, BedrockLLM)
