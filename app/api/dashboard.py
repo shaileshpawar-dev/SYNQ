@@ -98,7 +98,7 @@ async function loadRuns() {
   for (const r of runs) {
     const row = document.createElement('div');
     row.className = 'run-row' + (r.run_id === selectedRunId ? ' selected' : '');
-    row.innerHTML = `<div class="q">${(r.query || '').slice(0, 70)}</div>` +
+    row.innerHTML = `<div class="q">${esc((r.query || '').slice(0, 70))}</div>` +
       `<div class="meta"><span class="badge ${badgeClass(r.status)}">${r.status}</span>` +
       `<span>${r.run_id}</span>` +
       (r.status === 'running' ? `<span>${Math.round((r.progress||0)*100)}%</span>` : '') + `</div>`;
@@ -228,10 +228,10 @@ function stanceBadge(stance) {
 
 function renderEvidence(r) {
   const rows = r.evidence.map(e => `<tr>
-      <td class="mono small">${e.citation_id}</td>
-      <td>${e.cluster}</td>
+      <td class="mono small">${esc(e.citation_id)}</td>
+      <td>${esc(e.cluster)}</td>
       <td class="claim">${esc(e.claim)}</td>
-      <td class="small">${e.source}<br><span class="muted">${esc((e.source_detail||'').slice(0,40))}</span></td>
+      <td class="small">${esc(e.source)}<br><span class="muted">${esc((e.source_detail||'').slice(0,40))}</span></td>
       <td>${e.confidence}</td>
       <td>${stanceBadge(e.stance)}</td>
     </tr>`).join('');
