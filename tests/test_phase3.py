@@ -12,6 +12,8 @@ from app.agents.specialists import ArxivAgent
 from app.core import evaluation
 from app.core.graph import run_pipeline
 from app.core.models import Evidence, FusedKnowledge, ReasoningOutput, SubTask
+from app.tools.arxiv_search import ArxivSearchTool
+from app.tools.registry import ToolRegistry
 
 
 @pytest.fixture(autouse=True)
@@ -98,25 +100,35 @@ def test_arxiv_agent_parses_mocked_response():
         status_code = 200
         text = mock_xml
 
+    registry = ToolRegistry()
+    registry.register(ArxivSearchTool())
+
     with patch("requests.get", return_value=MockResp()):
         agent = ArxivAgent()
         import asyncio
-        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="arxiv_agent"), "agent memory"))
+        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="arxiv_agent"),
+                                        "agent memory", registry, "test_run"))
 
     assert result.success
     assert len(result.evidence) == 1
     assert "A Paper About Agent Memory" in result.evidence[0].claim
     assert result.evidence[0].source == "arxiv_api"
+    assert any(c.tool_name == "arxiv_search" and c.success for c in registry.call_log)
 
 
 def test_arxiv_agent_degrades_gracefully_on_failure():
+    registry = ToolRegistry()
+    registry.register(ArxivSearchTool())
+
     with patch("requests.get", side_effect=ConnectionError("network unreachable")):
         agent = ArxivAgent()
         import asyncio
-        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="arxiv_agent"), "agent memory"))
+        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="arxiv_agent"),
+                                        "agent memory", registry, "test_run"))
 
     assert result.success  # graceful degrade, not a hard failure
     assert result.evidence == []
+    assert any(c.tool_name == "arxiv_search" and not c.success for c in registry.call_log)
 
 
 def test_full_pipeline_populates_eval_scores_and_timings():

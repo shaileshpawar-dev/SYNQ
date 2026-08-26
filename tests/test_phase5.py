@@ -26,6 +26,8 @@ import pytest
 
 from app.agents.specialists import WebSearchAgent
 from app.core.models import SubTask
+from app.tools.registry import ToolRegistry
+from app.tools.web_search import WebSearchTool
 
 
 def _fake_search_response():
@@ -37,9 +39,12 @@ def _fake_search_response():
 
 def test_websearch_agent_no_key_degrades_gracefully(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    registry = ToolRegistry()
+    registry.register(WebSearchTool())
     agent = WebSearchAgent()
     import asyncio
-    result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="websearch_agent"), "agent memory"))
+    result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="websearch_agent"),
+                                    "agent memory", registry, "test_run"))
     assert result.success
     assert result.evidence == []
     assert "No ANTHROPIC_API_KEY" in result.raw_notes
@@ -51,9 +56,12 @@ def test_websearch_agent_parses_mocked_response(monkeypatch):
     mock_client.messages.create.return_value = _fake_search_response()
 
     with patch("anthropic.Anthropic", return_value=mock_client):
+        registry = ToolRegistry()
+        registry.register(WebSearchTool())
         agent = WebSearchAgent()
         import asyncio
-        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="websearch_agent"), "agent memory architectures"))
+        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="websearch_agent"),
+                                        "agent memory architectures", registry, "test_run"))
 
     assert result.success
     assert len(result.evidence) == 1
@@ -71,9 +79,12 @@ def test_websearch_agent_degrades_gracefully_on_api_error(monkeypatch):
     mock_client.messages.create.side_effect = ConnectionError("network unreachable")
 
     with patch("anthropic.Anthropic", return_value=mock_client):
+        registry = ToolRegistry()
+        registry.register(WebSearchTool())
         agent = WebSearchAgent()
         import asyncio
-        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="websearch_agent"), "agent memory"))
+        result = asyncio.run(agent.run(SubTask(id="t1", description="x", assigned_agent="websearch_agent"),
+                                        "agent memory", registry, "test_run"))
 
     assert result.success
     assert result.evidence == []
