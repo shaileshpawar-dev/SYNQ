@@ -39,7 +39,7 @@ deterministic template so the whole pipeline still works end-to-end —
 check `reasoning_model_used` in the response (`template:deterministic`
 vs `claude:claude-sonnet-5`) to see which path ran.
 
-Run tests: `pytest tests/ -v` (68/69 passing, 1 skipped without
+Run tests: `pytest tests/ -v` (75/76 passing, 1 skipped without
 `pgserver` — see "Dev environment notes" below; no external services
 required either way).
 
@@ -167,6 +167,31 @@ hasn't completed yet. A pipeline exception becomes `status=failed` with
 a real error message on the job record, never a crashed API process.
 12 new tests in `tests/test_api_async.py`.
 
+### Phase 3: semantic memory
+
+The semantic tier previously tracked exactly one aggregate fact per
+user (`dominant_intent`) — useful, but not "reusable knowledge
+extracted from previous research" as the target spec describes. A new
+`SemanticMemory` object (concept, statement, domain, source_run_ids,
+confidence, provenance, related_concepts, support_count) is now
+distilled at the end of every run from `fused_knowledge`'s clusters —
+only clusters with 2+ evidence items or explicit cross-source agreement
+are consolidated (a single uncorroborated claim isn't durable enough).
+`memory_id` is deterministic from `(user_id, concept)`, so a concept
+re-encountered in a later run *merges* into the existing record —
+confidence becomes a support-weighted running average, provenance and
+related concepts union — rather than duplicating; verified directly
+against the SQLite table after a repeat run (support_count 1→2 on 3 of
+3 overlapping concepts, no duplicate rows). Retrieval
+(`retrieve_relevant_memories`) ranks by keyword overlap against
+concept+statement — the same dependency-free technique already used in
+`fusion.py`/`reranker.py` — and returns only memories with actual
+overlap, feeding into the planner's `memory_context`; a manual 4-run
+test (2 users, related follow-up query) confirmed cross-run recall,
+zero cross-user leakage, and correct merging. 7 new tests in
+`tests/test_semantic_memory.py`; the pre-existing long-term-profile
+(`dominant_intent`) tier is unchanged.
+
 ## Honest status: real vs. scaffold
 
 | Layer | Status |
@@ -178,7 +203,7 @@ a real error message on the job record, never a crashed API process.
 | FastAPI service — `/research` (async, 202+background), `/research/{run_id}` (+`/status`,`/report`,`/evidence`,`/metrics`,`/trace`), `/health`, `/runs`, `/dashboard` | ✅ Real, tested, all target-spec endpoints present. `POST /research` confirmed non-blocking against a real running server (74ms response, background run continues) |
 | GitHub Agent | ✅ Real live call to `api.github.com` |
 | Hybrid search, reranker, multi-hop, GraphRAG, parent-child retrieval, context compression | ✅ Real, tested — reranker is lexical, not neural (HF weights unreachable in the original build sandbox) |
-| Four-tier memory (working/episodic/semantic/long-term) | ✅ Real, tested, but semantic tier is thin — currently tracks one aggregate fact (`dominant_intent`) per user, not general durable knowledge |
+| Four-tier memory (working/episodic/semantic/long-term-profile) | ✅ Real, tested. Semantic tier (`SemanticMemory`) distills reusable, provenance-tracked knowledge from each run's fused evidence clusters, merges across runs by concept (support-weighted confidence, not overwritten), and is retrieved selectively (relevance-filtered, not the whole store) during planning — verified cross-run and cross-user |
 | Evaluation layer (faithfulness, hallucination_rate, citation_accuracy, cost_usd, latency_ms) | ✅ Real, tested — computed from this run's own claims/evidence/token-usage, not synthetic |
 | Observability (per-node timings, agent call outcomes, reasoning strategy, persisted trace, dashboard) | ✅ Real, tested |
 | Tool registry (10 tools: calculator, python_execute, sql_execute, vector_search, documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search) | ✅ Real, tested — `app/tools/`. Every specialist agent calls tools through `ToolRegistry.execute()`; no agent embeds HTTP/search/exec logic directly anymore. Every call is traced (`ToolCallRecord`: success/failure, latency, error category, sanitized input/output) regardless of outcome |
@@ -261,8 +286,6 @@ the app normally — same adapter code path the tests exercise.
 
 Tracked honestly rather than left implicit:
 
-- **Memory**: semantic tier is a single aggregate fact per user, not
-  general durable knowledge extraction/consolidation.
 - **Dashboard**: still the minimal runs-table + trace-JSON view, not
   the target spec's fuller "research control center" (agent graph
   visualization, evidence support/contradiction view, etc.).
