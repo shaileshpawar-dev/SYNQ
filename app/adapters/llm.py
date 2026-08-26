@@ -123,15 +123,28 @@ class GeminiLLM(LLM):
     for system_instruction/max_output_tokens, and the response's `.text`
     convenience property.
 
-    NOT execution-verified against the live Gemini API in this
-    environment: no GEMINI_API_KEY was available to test with. The
-    request/response shape was verified against the real installed SDK
-    (google-genai==2.20.0) — field names (system_instruction,
-    max_output_tokens, usage_metadata.prompt_token_count /
-    .candidates_token_count) were inspected directly off the installed
-    package's types, not guessed — and unit-tested with a mocked
-    client. Same honesty pattern as BedrockLLM elsewhere in this file:
-    interface is real, the live call itself is unverified.
+    **Live-execution-verified**: a real request against the live Gemini
+    API, with a real key, succeeded — see README "LLM providers" for
+    the verification note and date. Request/response shape was also
+    checked against the real installed SDK (google-genai==2.20.0) —
+    field names (system_instruction, max_output_tokens,
+    usage_metadata.prompt_token_count/.candidates_token_count) were
+    inspected directly off the installed package's types, not guessed.
+
+    Default model history: this originally defaulted to
+    "gemini-2.5-flash", which turned out to be already deprecated for
+    new API keys by the time of first live use — Google's API returns
+    a 404 whose message names the replacement directly ("This model
+    models/gemini-2.5-flash is no longer available to new users...").
+    Confirmed against the real API that "gemini-3.6-flash" (the model
+    that 404 pointed to) works reliably; the "gemini-flash-latest"
+    alias also works but returned transient 503s ("high demand") on
+    2 of 3 attempts during verification, so a specific current model
+    name was kept as the default rather than the alias — same
+    trade-off Claude's own CLAUDE_MODEL default makes elsewhere in this
+    file (a specific model, not an auto-tracking alias). Whichever
+    default is current, GEMINI_MODEL always overrides it without
+    touching this code.
     """
 
     def __init__(self, model: str | None = None):
@@ -141,11 +154,7 @@ class GeminiLLM(LLM):
         if not api_key:
             raise RuntimeError("GEMINI_API_KEY not set")
         self._client = genai.Client(api_key=api_key)
-        # gemini-2.5-flash: Google's own recommended default for fast,
-        # cost-effective multi-step/agentic tool-calling workloads.
-        # Override via GEMINI_MODEL (e.g. gemini-2.5-pro for harder
-        # reasoning, or a newer release) without touching this code.
-        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
         self.name = f"gemini:{self.model}"
 
     def complete(self, system: str, prompt: str, max_tokens: int = 1500) -> str:

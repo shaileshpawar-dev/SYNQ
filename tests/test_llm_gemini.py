@@ -42,21 +42,28 @@ def _fake_gemini_response(text: str, prompt_tokens: int | None = 12, output_toke
 
 def test_gemini_llm_construction_uses_configured_model(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-pro")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-pro-preview")
     with patch("google.genai.Client") as mock_client_cls:
         llm = GeminiLLM()
-    assert llm.name == "gemini:gemini-2.5-pro"
-    assert llm.model == "gemini-2.5-pro"
+    assert llm.name == "gemini:gemini-3.1-pro-preview"
+    assert llm.model == "gemini-3.1-pro-preview"
     mock_client_cls.assert_called_once_with(api_key="fake-key")
 
 
 def test_gemini_llm_defaults_to_flash_when_model_unset(monkeypatch):
+    """Regression for the live-debugging session that found the
+    original default (gemini-2.5-flash) had been deprecated for new API
+    keys — Google's API returned a 404 naming gemini-3.6-flash as the
+    replacement, confirmed working with a real key/call. This pins the
+    corrected default so a future revert (e.g. merge conflict, copy-
+    paste from old docs) fails loudly here instead of silently shipping
+    a model that 404s against a live account."""
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     with patch("google.genai.Client"):
         llm = GeminiLLM()
-    assert llm.model == "gemini-2.5-flash"
-    assert llm.name == "gemini:gemini-2.5-flash"
+    assert llm.model == "gemini-3.6-flash"
+    assert llm.name == "gemini:gemini-3.6-flash"
 
 
 def test_gemini_llm_missing_api_key_raises(monkeypatch):
@@ -71,7 +78,7 @@ def test_gemini_llm_missing_api_key_raises(monkeypatch):
 
 def test_gemini_llm_complete_returns_text_and_calls_correct_shape(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.6-flash")
     mock_client = MagicMock()
     mock_client.models.generate_content.return_value = _fake_gemini_response("Gemini-backed reasoning output.")
 
@@ -82,7 +89,7 @@ def test_gemini_llm_complete_returns_text_and_calls_correct_shape(monkeypatch):
     assert result == "Gemini-backed reasoning output."
 
     call_kwargs = mock_client.models.generate_content.call_args.kwargs
-    assert call_kwargs["model"] == "gemini-2.5-flash"
+    assert call_kwargs["model"] == "gemini-3.6-flash"
     assert call_kwargs["contents"] == "user prompt"
     config = call_kwargs["config"]
     assert config.system_instruction == "system prompt"
@@ -199,3 +206,48 @@ def test_get_llm_still_dispatches_to_bedrock_when_configured(monkeypatch):
         mock_boto.return_value = MagicMock()
         llm = get_llm()
     assert isinstance(llm, BedrockLLM)
+
+
+# ---------------------------------------------------------------------------
+# Diagnosability regression: reasoning.py's LLM-failure fallback previously
+# swallowed the real exception completely (a bare `except Exception:` with
+# no logging), which is exactly what made this incident hard to debug —
+# `docker logs` showed only the generic "template:deterministic (llm call
+# to gemini:... failed)" string, zero detail about the actual 404. Fixed by
+# logging the real exception before falling back; this locks that in
+# without a real network call by mocking the LLM to fail the same way a
+# live provider error would.
+# ---------------------------------------------------------------------------
+
+def test_reasoning_logs_the_real_exception_on_llm_failure(caplog):
+    import logging as _logging
+
+    from app.core import reasoning
+    from app.core.models import Evidence, FusedKnowledge
+
+    fused = FusedKnowledge(
+        topic="t", clusters={"Vector Search": [Evidence(
+            claim="Vector search is fast.", source="curated_paper_corpus",
+            source_detail="d", confidence=0.8, agent="research_agent")]},
+    )
+
+    class _FailingLLM:
+        name = "gemini:gemini-2.5-flash"
+
+        def complete(self, system, prompt, max_tokens=1500):
+            raise RuntimeError(
+                "404 NOT_FOUND. {'error': {'code': 404, 'message': "
+                "'This model models/gemini-2.5-flash is no longer available "
+                "to new users.'}}"
+            )
+
+    with caplog.at_level(_logging.WARNING):
+        out = reasoning.reason(fused, requires_recommendation=False, llm=_FailingLLM())
+
+    # The run still degrades gracefully (existing, correct behavior) ...
+    assert out.model_used == "template:deterministic (llm call to gemini:gemini-2.5-flash failed)"
+    # ... but the actual failure reason must now be visible somewhere,
+    # not just the generic fallback label.
+    assert "404" in caplog.text or "NOT_FOUND" in caplog.text, \
+        "the real exception must be logged, not silently swallowed"
+    assert "RuntimeError" in caplog.text

@@ -23,6 +23,7 @@ just the real-LLM path.
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from app.adapters.llm import LLM
@@ -128,9 +129,21 @@ def reason(fused: FusedKnowledge, requires_recommendation: bool, llm: LLM) -> Re
             recommendation_rationale=data.get("recommendation_rationale", ""),
             model_used=llm.name,
         )
-    except Exception:
+    except Exception as e:
         # LLM call failed or returned unparseable output — fall back rather
-        # than crash the run, but still label it honestly.
+        # than crash the run, but still label it honestly. The fallback
+        # message alone doesn't say *why* the call failed, and this run
+        # completes successfully either way (report.reasoning_model_used
+        # is the only signal something degraded) — so the real exception
+        # is logged here. Without this, diagnosing a live provider failure
+        # means reproducing it in code from scratch, since nothing about
+        # the actual HTTP/SDK error ever reaches the process's own logs
+        # (confirmed the hard way: `docker logs` showed only the generic
+        # fallback string, zero diagnostic detail, for a real Gemini 404
+        # this exact bare except previously swallowed silently).
+        logging.getLogger(__name__).warning(
+            "reasoning LLM call failed for %s: %s: %s", llm.name, type(e).__name__, e,
+        )
         fallback = _template_fallback(fused, requires_recommendation)
         fallback.model_used = f"template:deterministic (llm call to {llm.name} failed)"
         return fallback
