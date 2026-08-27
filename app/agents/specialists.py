@@ -113,8 +113,13 @@ class GitHubAgent(BaseAgent):
         repos = out["repos"]
         evidence = [
             Evidence(
+                # GitHub repo descriptions are untrusted external content
+                # with no length guarantee — capped so one pathological
+                # description (seen live: a real public repo with a
+                # ~55,000-character description) can't dominate a
+                # reasoning context budget on its own.
                 claim=f"Open-source implementation exists: {r['full_name']} "
-                      f"({r['stars']} stars) — {r['description'] or 'no description'}",
+                      f"({r['stars']} stars) — {(r['description'] or 'no description')[:300]}",
                 source="github_api",
                 source_detail=r["url"],
                 confidence=0.8 if r["stars"] > 500 else 0.6,

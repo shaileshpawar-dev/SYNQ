@@ -124,6 +124,12 @@ def fuse(topic: str, agent_results: list[AgentResult]) -> FusedKnowledge:
     all_evidence: list[Evidence] = [
         ev for res in agent_results if res.success for ev in res.evidence
     ]
+    # Stable per-run evidence_id, assigned once here (the single place all
+    # evidence for a run passes through) so context selection and citation
+    # tracking downstream can reference a specific item reliably instead of
+    # only free-text claim matching.
+    for i, ev in enumerate(all_evidence):
+        ev.evidence_id = f"EV{i + 1:03d}"
 
     clusters = _cluster_evidence(all_evidence)
 

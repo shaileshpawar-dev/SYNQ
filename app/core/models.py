@@ -58,9 +58,12 @@ class ResearchPlan(BaseModel):
 class Evidence(BaseModel):
     claim: str
     source: str  # "vector_store" | "github_api" | "knowledge_base" | ...
-    source_detail: str
+    source_detail: str  # the provenance identifier — a URL, doc id, etc. ("source_id")
     confidence: float = 0.7
     agent: str = ""
+    evidence_id: str = ""  # stable per-run id (assigned once in fusion.fuse), e.g. "EV003" —
+                            # lets context selection/citation tracking reference a specific
+                            # item reliably instead of only free-text claim matching.
 
 
 class AgentResult(BaseModel):
@@ -218,6 +221,10 @@ class PipelineState(BaseModel):
     llm_calls: list[LLMCallRecord] = Field(default_factory=list)
     eval_scores: EvalScores | None = None
     eval_breakdown: dict | None = None  # real intermediate signals behind eval_scores — see evaluation.evaluate()
+    context_stats: dict | None = None  # evidence-selection stats (full/selected/deduped counts, per-call
+                                        # context size) for the LLM prompts built during reasoning — see
+                                        # app.core.context_selection. Never affects state.fused_knowledge
+                                        # itself, which stays the full pool for verify/reflect/report/evaluate.
 
     final_report_markdown: str = ""
     finished_at: str | None = None

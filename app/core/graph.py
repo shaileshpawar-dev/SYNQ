@@ -35,6 +35,7 @@ from app.agents.specialists import (
     WebSearchAgent,
 )
 from app.core import (
+    context_selection,
     evaluation,
     fusion,
     intent_analyzer,
@@ -183,22 +184,29 @@ def node_reason(state: PipelineState) -> dict:
     # multiple candidate topics to weigh against each other — a one-cluster
     # or comparison-only query gets the cheap direct path.
     if requires_recommendation and _real_cluster_count(fused) >= 2:
-        best, scores = tree_of_thoughts.generate_tree_of_thoughts(
+        best, scores, winning_cluster, branch_stats = tree_of_thoughts.generate_tree_of_thoughts(
             fused, requires_recommendation, llm, reasoning.reason, n_branches=TOT_MAX_BRANCHES,
         )
         after_tot = _call_log_len(llm)
-        out = tree_of_thoughts.debate(best, fused, llm, run_id=state.run_id)
+        out, debate_stats = tree_of_thoughts.debate(best, fused, llm, run_id=state.run_id, focus_cluster=winning_cluster)
         after_debate = _call_log_len(llm)
 
         llm_calls = (_calls_in_range(llm, before, after_tot, "tree_of_thoughts_branch")
                      + _calls_in_range(llm, after_tot, after_debate, "debate"))
+        context_stats = {"strategy": "tree_of_thoughts+debate", "direct": None,
+                          "branches": branch_stats, "debate": debate_stats}
         return {"reasoning": out, "llm_usage": llm.last_usage, "llm_calls": state.llm_calls + llm_calls,
-                "reasoning_strategy": "tree_of_thoughts+debate", "tot_branch_scores": scores}
+                "reasoning_strategy": "tree_of_thoughts+debate", "tot_branch_scores": scores,
+                "context_stats": context_stats}
 
-    out = reasoning.reason(fused, requires_recommendation, llm)
+    reduced, direct_stats = context_selection.select_evidence_context(
+        fused, max_items=context_selection.TOT_MAX_EVIDENCE_ITEMS, max_chars=context_selection.TOT_MAX_CONTEXT_CHARS,
+    )
+    out = reasoning.reason(reduced, requires_recommendation, llm)
     llm_calls = _calls_in_range(llm, before, _call_log_len(llm), "direct")
+    context_stats = {"strategy": "direct", "direct": direct_stats, "branches": [], "debate": {}}
     return {"reasoning": out, "llm_usage": llm.last_usage, "llm_calls": state.llm_calls + llm_calls,
-            "reasoning_strategy": "direct"}
+            "reasoning_strategy": "direct", "context_stats": context_stats}
 node_reason = timed_node("reason")(node_reason)
 
 
