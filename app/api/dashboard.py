@@ -137,6 +137,7 @@ async function renderDetail(runId) {
     (r.plan ? renderTaskGraph(r) : '') +
     (r.tool_calls ? renderToolCalls(r) : '') +
     (r.llm_calls ? renderLLMCalls(r) : '') +
+    (r.context_stats ? renderContextEfficiency(r.context_stats) : '') +
     (r.evidence ? renderEvidence(r) : '') +
     (r.verification ? renderVerification(r) : '') +
     renderMemory(r) +
@@ -233,6 +234,32 @@ function renderLLMCalls(r) {
     <h2>LLM Calls (${r.llm_calls.length})</h2>
     <table><thead><tr><th>Model</th><th>Stage</th><th>Input tok</th><th>Output tok</th><th>Cost</th></tr></thead>
     <tbody>${rows || '<tr><td colspan="5" class="muted">No LLM calls recorded (stub/template reasoning).</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+function renderContextEfficiency(cs) {
+  const rows = [];
+  if (cs.direct) rows.push({ label: 'direct', ...cs.direct });
+  (cs.branches || []).forEach((b, i) => rows.push({ label: `branch ${i} (${b.focus_cluster ?? '—'})`, ...b }));
+  if (cs.debate && Object.keys(cs.debate).length) rows.push({ label: 'debate', ...cs.debate });
+
+  const body = rows.map(row => `<tr>
+      <td>${esc(row.label)}</td>
+      <td>${row.full_evidence_count}</td>
+      <td>${row.deduplicated_evidence_count}</td>
+      <td>${row.selected_evidence_count}</td>
+      <td>${Math.round((row.evidence_reduction_ratio ?? 0) * 100)}%</td>
+      <td>${row.estimated_context_tokens ?? '—'}</td>
+      <td>${row.distinct_sources_selected ?? '—'}</td>
+    </tr>`).join('');
+
+  return `<div class="card">
+    <h2>Context Efficiency</h2>
+    <p class="small muted" title="Evidence-selection stats for each LLM call this run made during reasoning — a deterministic, keyword/confidence-based selector (no embeddings, no extra model calls) picks the most relevant, deduplicated evidence per call instead of serializing the full evidence pool every time. state.fused_knowledge itself is never reduced — verification/reflection/report/evaluation always see the full pool regardless of what a reasoning call was shown.">
+      Strategy: ${esc(cs.strategy ?? '—')} — hover for what this measures.
+    </p>
+    ${rows.length ? `<table><thead><tr><th>Call</th><th>Full</th><th>Deduped</th><th>Selected</th><th>Reduction</th><th>~Tokens</th><th>Sources</th></tr></thead>
+    <tbody>${body}</tbody></table>` : '<p class="small muted">No context selection recorded for this run.</p>'}
   </div>`;
 }
 
