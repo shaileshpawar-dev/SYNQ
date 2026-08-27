@@ -267,13 +267,17 @@ def node_report(state: PipelineState) -> dict:
         state.reasoning_strategy,
     )
     total_latency_ms = sum(state.node_timings_ms.values())
-    eval_scores = evaluation.evaluate(
+    eval_scores, eval_breakdown = evaluation.evaluate(
         state.reasoning, state.fused_knowledge, state.llm_calls, total_latency_ms,
+        agent_results=state.agent_results, tool_calls=state.tool_calls, plan=state.plan,
+        verification=state.verification, reflection=state.reflection,
+        verification_loops=state.verification_loops, max_verification_loops=MAX_VERIFICATION_LOOPS,
     )
     updated = {
         "final_report_markdown": md,
         "finished_at": datetime.now(timezone.utc).isoformat(),
         "eval_scores": eval_scores,
+        "eval_breakdown": eval_breakdown,
     }
     return updated
 node_report = timed_node("report")(node_report)

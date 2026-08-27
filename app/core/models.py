@@ -142,10 +142,22 @@ class EvalScores(BaseModel):
     """Phase 3 — real scores computed from this run's own pipeline state.
     cost_usd/input_tokens/output_tokens/total_tokens are cumulative
     across every LLM call this run made (summed from PipelineState.llm_calls),
-    not just the last one — see app.core.evaluation.evaluate()."""
+    not just the last one — see app.core.evaluation.evaluate().
+
+    retrieval_quality is an explicitly-labeled heuristic (no ground-
+    truth relevance judgments exist to compute real precision/recall).
+    planning_efficiency and tool_usage_quality are deterministic scores
+    computed only from this run's own observable plan/execution state.
+    See app.core.evaluation's compute_retrieval_quality/
+    compute_planning_efficiency/compute_tool_usage_quality docstrings
+    for the exact formulas; PipelineState.eval_breakdown carries the
+    real intermediate signals behind each score for transparency."""
     faithfulness: float | None = None
     hallucination_rate: float | None = None
     citation_accuracy: float | None = None
+    retrieval_quality: float | None = None
+    planning_efficiency: float | None = None
+    tool_usage_quality: float | None = None
     latency_ms: int | None = None
     cost_usd: float | None = None
     input_tokens: int | None = None
@@ -205,6 +217,7 @@ class PipelineState(BaseModel):
     llm_usage: dict | None = None  # most-recent-call-only; see llm_calls for cumulative per-run accounting
     llm_calls: list[LLMCallRecord] = Field(default_factory=list)
     eval_scores: EvalScores | None = None
+    eval_breakdown: dict | None = None  # real intermediate signals behind eval_scores — see evaluation.evaluate()
 
     final_report_markdown: str = ""
     finished_at: str | None = None
