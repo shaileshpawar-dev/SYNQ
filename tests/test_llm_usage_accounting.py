@@ -195,7 +195,7 @@ def test_empty_llm_calls_list_does_not_crash():
     not an error."""
     reasoning_out = ReasoningOutput(claims=[], comparison_table=[])
     fused = _fused_multi_cluster()
-    scores = evaluation.evaluate(reasoning_out, fused, [], latency_ms=100)
+    scores, _breakdown = evaluation.evaluate(reasoning_out, fused, [], latency_ms=100)
     assert scores.cost_usd == 0.0
     assert scores.input_tokens == 0
     assert scores.output_tokens == 0
@@ -243,7 +243,7 @@ def test_evaluate_uses_cumulative_cost_not_single_call():
                       output_tokens=80_000, cost_usd=evaluation.compute_cost_usd(
                           model, {"input_tokens": 200_000, "output_tokens": 80_000})),
     ]
-    scores = evaluation.evaluate(reasoning_out, fused, calls, latency_ms=500)
+    scores, _breakdown = evaluation.evaluate(reasoning_out, fused, calls, latency_ms=500)
 
     last_call_only_cost = evaluation.compute_cost_usd(model, {"input_tokens": 200_000, "output_tokens": 80_000})
     assert scores.cost_usd > last_call_only_cost  # cumulative, not last-call-only

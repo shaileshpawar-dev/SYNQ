@@ -52,14 +52,22 @@ def test_faithfulness_scores_ungrounded_claims_low():
     assert hallucination == 1.0
 
 
-def test_citation_accuracy_flags_invented_architecture():
+def test_citation_accuracy_credits_supported_claim_and_flags_unsupported_one():
+    """Redesigned (see tests/test_evaluation_metrics.py for the full new
+    suite): citation_accuracy now grades reasoning.claims against the
+    real evidence pool via keyword-overlap grounding, not exact-string
+    matching between comparison_table topic labels and fusion.py's
+    cluster names (which read 0.0 for any real-LLM-paraphrased topic
+    wording, including entirely reasonable output)."""
     fused = _fused_with_evidence()
-    reasoning = ReasoningOutput(comparison_table=[
-        {"topic": "Retrieval-Augmented (Vector) Memory"},
-        {"topic": "Completely Made Up Architecture"},
+    reasoning = ReasoningOutput(claims=[
+        "Vector memory scales well and is cheap to run.",  # directly supported
+        "Pineapple pizza toppings divide opinion sharply.",  # shares zero keywords with any evidence
     ])
-    acc = evaluation.compute_citation_accuracy(reasoning, fused)
+    acc, breakdown = evaluation.compute_citation_accuracy(reasoning, fused)
     assert acc == 0.5
+    assert breakdown["category_counts"]["supported"] == 1
+    assert breakdown["category_counts"]["citation_missing"] == 1
 
 
 def test_cost_zero_for_stub_usage():

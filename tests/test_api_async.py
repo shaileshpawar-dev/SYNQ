@@ -204,6 +204,39 @@ def test_completed_run_result_includes_dashboard_fields(client):
         assert e["stance"] in ("supporting", "contradicting", "neutral")
 
 
+def test_completed_run_result_includes_new_evaluation_metrics(client):
+    """SYNQ evaluation-quality hardening — the dashboard's Evaluation
+    card reads eval_scores.{retrieval_quality,planning_efficiency,
+    tool_usage_quality} and eval_breakdown directly off GET
+    /research/{run_id} and GET /research/{run_id}/metrics; lock in
+    that both endpoints actually serialize them, with real (not
+    fabricated/null-only) values for a run that had evidence/tools/a
+    plan to score."""
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD, and recommend one"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    r = client.get(f"/research/{run_id}").json()["result"]
+    ev = r["eval_scores"]
+    for key in ("faithfulness", "hallucination_rate", "citation_accuracy",
+                "retrieval_quality", "planning_efficiency", "tool_usage_quality",
+                "latency_ms", "cost_usd"):
+        assert key in ev, f"missing {key} in eval_scores"
+    assert ev["retrieval_quality"] > 0.0  # real evidence was retrieved for this query
+    assert ev["planning_efficiency"] > 0.0
+    assert ev["tool_usage_quality"] is not None
+
+    bd = r["eval_breakdown"]
+    assert bd is not None
+    for key in ("citation_accuracy", "retrieval_quality", "planning_efficiency", "tool_usage_quality"):
+        assert key in bd, f"missing {key} in eval_breakdown"
+    assert bd["retrieval_quality"]["is_heuristic"] is True  # never silently presented as ground-truth
+
+    metrics = client.get(f"/research/{run_id}/metrics").json()
+    assert metrics["eval_scores"] == ev
+    assert metrics["eval_breakdown"] == bd
+
+
 def test_dashboard_serves_control_center_page(client):
     resp = client.get("/dashboard")
     assert resp.status_code == 200
