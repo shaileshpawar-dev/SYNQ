@@ -120,6 +120,35 @@ def test_docker_compose_yaml_is_valid():
     assert {"app", "postgres", "neo4j"} <= set(data["services"].keys())
 
 
+def test_docker_compose_app_forwards_gemini_env_vars():
+    """Regression: docker-compose.yml wired LLM_BACKEND but silently
+    dropped GEMINI_API_KEY/GEMINI_MODEL, so a container running with
+    LLM_BACKEND=gemini and a real key in the host .env still saw
+    'GEMINI configured: False' inside the container — .env having a
+    var is not the same as docker-compose.yml's app.environment
+    actually forwarding it into the container. Note: BEDROCK_MODEL_ID/
+    AWS_REGION/CLAUDE_MODEL have the same kind of gap (present in
+    .env.example, absent from docker-compose.yml) but fixing those is
+    out of scope for this regression — only Gemini's wiring was
+    reported broken and is fixed/tested here."""
+    yaml = pytest.importorskip("yaml", reason="PyYAML is a dev-only test dependency")
+    compose_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "docker-compose.yml")
+    with open(compose_path) as f:
+        data = yaml.safe_load(f)
+
+    env_list = data["services"]["app"]["environment"]
+    env_vars = {entry.split("=", 1)[0] for entry in env_list}
+
+    assert "LLM_BACKEND" in env_vars
+    assert "GEMINI_API_KEY" in env_vars
+    assert "GEMINI_MODEL" in env_vars
+
+    env_by_key = dict(entry.split("=", 1) for entry in env_list)
+    assert env_by_key["LLM_BACKEND"] == "${LLM_BACKEND:-anthropic}"
+    assert env_by_key["GEMINI_API_KEY"] == "${GEMINI_API_KEY:-}"
+    assert env_by_key["GEMINI_MODEL"] == "${GEMINI_MODEL:-gemini-3.6-flash}"
+
+
 def test_terraform_validate_when_binary_available():
     """SYNQ Phase 5 — genuine terraform validate (schema-aware against the
     real AWS provider, catching type errors and invalid attribute
