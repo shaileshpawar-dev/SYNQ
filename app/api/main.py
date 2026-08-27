@@ -116,6 +116,7 @@ def _build_result(state: PipelineState) -> dict:
         "reasoning_strategy": state.reasoning_strategy,
         "tot_branch_scores": state.tot_branch_scores,
         "eval_scores": state.eval_scores.model_dump() if state.eval_scores else None,
+        "eval_breakdown": state.eval_breakdown,  # real intermediate signals behind eval_scores — see evaluation.evaluate()
         "llm_usage": state.llm_usage,  # most-recent-call-only; see llm_calls/eval_scores for cumulative totals
         "llm_calls": llm_calls,
         "node_timings_ms": state.node_timings_ms,
@@ -209,8 +210,8 @@ def get_research_evidence(run_id: str) -> dict:
 def get_research_metrics(run_id: str) -> dict:
     job = _require_completed(run_id)
     r = job.result
-    return {"run_id": run_id, "eval_scores": r["eval_scores"], "llm_usage": r["llm_usage"],
-            "llm_calls": r["llm_calls"], "node_timings_ms": r["node_timings_ms"],
+    return {"run_id": run_id, "eval_scores": r["eval_scores"], "eval_breakdown": r["eval_breakdown"],
+            "llm_usage": r["llm_usage"], "llm_calls": r["llm_calls"], "node_timings_ms": r["node_timings_ms"],
             "tool_call_count": r["tool_call_count"], "verification_loops": r["verification_loops"],
             "reasoning_strategy": r["reasoning_strategy"],
             "memories_retrieved_count": len(r["memories_retrieved"]),

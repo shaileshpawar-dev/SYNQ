@@ -304,6 +304,7 @@ function renderPerformance(r) {
       <td>${fmtMs(ms)}</td>
     </tr>`).join('');
   const ev = r.eval_scores || {};
+  const bd = r.eval_breakdown || {};
   // Cumulative across every LLM call this run made (Tree-of-Thoughts
   // branches + Debate can mean several real calls per run) — ev.cost_usd/
   // input_tokens/output_tokens are pre-summed in eval_scores; r.llm_usage
@@ -320,12 +321,41 @@ function renderPerformance(r) {
         <div class="kv"><b>Tool calls</b>${r.tool_call_count}</div>
         <div class="kv"><b>LLM calls</b>${ev.llm_call_count ?? 0}</div>
         <div class="kv"><b>Verification attempts</b>${r.verification_loops}</div>
-        <div class="kv"><b>Faithfulness</b>${ev.faithfulness ?? '—'}</div>
-        <div class="kv"><b>Hallucination rate</b>${ev.hallucination_rate ?? '—'}</div>
-        <div class="kv"><b>Citation accuracy</b>${ev.citation_accuracy ?? '—'}</div>
         <div class="kv"><b>Estimated cost (cumulative)</b>$${(ev.cost_usd ?? 0).toFixed(4)}</div>
         <div class="kv"><b>Token usage (cumulative)</b>${hasUsage ? `${ev.input_tokens} in / ${ev.output_tokens} out / ${ev.total_tokens} total` : 'n/a (stub LLM)'}</div>
       </div>
+    </div>
+  </div>
+  ${renderEvaluation(ev, bd)}`;
+}
+
+function renderEvaluation(ev, bd) {
+  const cite = bd.citation_accuracy || {};
+  const retr = bd.retrieval_quality || {};
+  const plan = bd.planning_efficiency || {};
+  const tool = bd.tool_usage_quality || {};
+  const cats = cite.category_counts || {};
+  const catSummary = Object.keys(cats).length
+    ? Object.entries(cats).map(([k, n]) => `${n} ${k}`).join(', ')
+    : (cite.note || 'n/a');
+
+  return `<div class="card">
+    <h2>Evaluation</h2>
+    <p class="small muted">Every score below is computed from this run's own data — real vs. fabricated is
+    always disclosed; hover a metric for how it was derived.</p>
+    <div class="kv-row">
+      <div class="kv" title="Fraction of reasoning claims whose best-matching evidence shares >=25% of the claim's own keywords. Real, deterministic, computed from this run's own claims + evidence.">
+        <b>Faithfulness</b>${ev.faithfulness ?? '—'}</div>
+      <div class="kv" title="1 - faithfulness.">
+        <b>Hallucination rate</b>${ev.hallucination_rate ?? '—'}</div>
+      <div class="kv" title="Per-claim grounding against the real evidence pool by keyword overlap (wording-agnostic — a paraphrase still counts) — not exact-string matching against cluster labels. Breakdown: ${esc(catSummary)}.">
+        <b>Citation accuracy</b>${ev.citation_accuracy ?? '—'}</div>
+      <div class="kv" title="HEURISTIC (no ground-truth relevance judgments exist — this is not precision/recall). 0.35×evidence_relevance + 0.25×retrieval_success_rate + 0.20×source_diversity + 0.20×non_duplication_rate. Evidence: ${retr.total_evidence_count ?? 0}, distinct sources: ${retr.distinct_sources ?? 0}.">
+        <b>Retrieval quality</b>${ev.retrieval_quality ?? '—'} <span class="muted small">(heuristic)</span></div>
+      <div class="kv" title="Deterministic, from real plan+execution state. 0.40×completion_rate + 0.30×usefulness_rate + 0.20×retry_efficiency + 0.10×dependency_integrity. Completed: ${plan.completed_tasks ?? 0}/${plan.total_planned_tasks ?? 0}, useful: ${plan.useful_tasks ?? 0}, retries: ${plan.retries ?? 0}.">
+        <b>Planning efficiency</b>${ev.planning_efficiency ?? '—'}</div>
+      <div class="kv" title="Deterministic, from real ToolCallRecord data. 0.40×success_rate + 0.20×timeout_penalty + 0.20×appropriateness + 0.20×non_redundancy. Calls: ${tool.total_tool_calls ?? 0}, failed: ${tool.failed_calls ?? 0}, timeouts: ${tool.timeout_calls ?? 0}.">
+        <b>Tool usage quality</b>${ev.tool_usage_quality ?? '—'}</div>
     </div>
   </div>`;
 }
