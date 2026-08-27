@@ -59,10 +59,11 @@ def _leading() -> ReasoningOutput:
 def test_debate_failure_is_logged_with_diagnostic_context(caplog):
     fused = _fused_with_contradiction()
     with caplog.at_level(_logging.WARNING):
-        result = debate(_leading(), fused, _FailingLLM(), run_id="run_abc123")
+        result, stats = debate(_leading(), fused, _FailingLLM(), run_id="run_abc123")
 
     # Fallback result must remain correct — unchanged behavior.
     assert result.recommendation == "Vector Search"
+    assert stats["selected_evidence_count"] >= 1
     assert "[debate pass failed; original rationale kept]" in result.recommendation_rationale
     assert result.comparison_table == _leading().comparison_table
     assert result.claims == _leading().claims
@@ -79,7 +80,7 @@ def test_debate_failure_logged_without_run_id_still_works(caplog):
     doesn't have one handy) — must not crash or omit the log entirely."""
     fused = _fused_with_contradiction()
     with caplog.at_level(_logging.WARNING):
-        result = debate(_leading(), fused, _FailingLLM())
+        result, _stats = debate(_leading(), fused, _FailingLLM())
 
     assert "[debate pass failed" in result.recommendation_rationale
     assert "unknown" in caplog.text  # the run_id placeholder when none is given
@@ -92,7 +93,7 @@ def test_debate_malformed_json_response_also_logged(caplog):
     doesn't parse as JSON. Confirms that path is diagnosable too."""
     fused = _fused_with_contradiction()
     with caplog.at_level(_logging.WARNING):
-        result = debate(_leading(), fused, _BadJSONLLM(), run_id="run_json_fail")
+        result, _stats = debate(_leading(), fused, _BadJSONLLM(), run_id="run_json_fail")
 
     assert "[debate pass failed" in result.recommendation_rationale
     assert "run_json_fail" in caplog.text
@@ -128,11 +129,12 @@ def test_debate_success_path_is_unaffected(caplog):
 
     fused = _fused_with_contradiction()
     with caplog.at_level(_logging.WARNING):
-        result = debate(_leading(), fused, _WorkingLLM(), run_id="run_success")
+        result, stats = debate(_leading(), fused, _WorkingLLM(), run_id="run_success")
 
     assert result.recommendation_rationale == "Vector search remains the best choice given the evidence."
     assert "debate pass failed" not in result.recommendation_rationale
     assert not any("debate pass failed" in r.message for r in caplog.records)
+    assert stats["selected_evidence_count"] >= 1
 
 
 def test_debate_stub_deterministic_path_unaffected():
@@ -140,6 +142,7 @@ def test_debate_stub_deterministic_path_unaffected():
     separate real-logic fallback, untouched by this change."""
     from app.adapters.llm import StubLLM
     fused = _fused_with_contradiction()
-    result = debate(_leading(), fused, StubLLM())
+    result, stats = debate(_leading(), fused, StubLLM())
     assert "[Debate check]" in result.recommendation_rationale
     assert "some sources disagree on latency" in result.recommendation_rationale
+    assert stats["selected_evidence_count"] >= 1  # selection still runs before the stub-vs-real branch
