@@ -297,6 +297,38 @@ def test_root_redirects_to_dashboard(client):
     assert "SYNQ" in resp.text
 
 
+def test_delete_research_removes_run_and_leaves_others(client):
+    resp_a = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    resp_b = client.post("/research", json={"query": "Compare vector databases and knowledge graphs"})
+    run_a, run_b = resp_a.json()["run_id"], resp_b.json()["run_id"]
+    wait_for_completion(client, run_a)
+    wait_for_completion(client, run_b)
+
+    delete_resp = client.delete(f"/research/{run_a}")
+    assert delete_resp.status_code == 204
+
+    assert client.get(f"/research/{run_a}").status_code == 404
+    assert client.get(f"/research/{run_b}").status_code == 200  # unrelated run untouched
+
+    runs = client.get("/runs").json()
+    assert all(r["run_id"] != run_a for r in runs)
+    assert any(r["run_id"] == run_b for r in runs)
+
+
+def test_delete_research_404_for_unknown_run(client):
+    resp = client.delete("/research/doesnotexist")
+    assert resp.status_code == 404
+
+
+def test_delete_research_is_safe_to_call_twice(client):
+    resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
+    run_id = resp.json()["run_id"]
+    wait_for_completion(client, run_id)
+
+    assert client.delete(f"/research/{run_id}").status_code == 204
+    assert client.delete(f"/research/{run_id}").status_code == 404  # already gone, not a crash
+
+
 def test_runs_listing_includes_new_run(client):
     resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
     run_id = resp.json()["run_id"]

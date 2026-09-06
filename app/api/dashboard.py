@@ -52,41 +52,46 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <title>SYNQ — Autonomous Multi-Agent Research Engine</title>
 <style>
   :root {
-    /* ---- Surface hierarchy ---- */
-    --bg: #060810;
-    --bg-1: #090c17;
-    --surface: #0d1120;
-    --surface-1: #10142a;
-    --surface-2: #141a35;
-    --surface-glass: rgba(15, 19, 38, 0.72);
-    --border: #212a4a;
-    --border-soft: #171d38;
-    --border-strong: #2c3866;
+    /* ---- Surface hierarchy — near-black midnight, not navy ---- */
+    --bg: #070a12;
+    --bg-1: #0b1020;
+    --surface: #111827;
+    --surface-1: #141c2f;
+    --surface-2: #182238;
+    --surface-glass: rgba(17, 24, 39, 0.72);
+    --border: #262e45;
+    --border-soft: #1a2136;
+    --border-strong: #343f5f;
 
     /* ---- Text ---- */
-    --text: #eef1fb;
-    --text-dim: #a3adcc;
-    --text-faint: #626d92;
+    --text: #f1f3fb;
+    --text-dim: #a6afc9;
+    --text-faint: #656f92;
 
-    /* ---- Accents ---- */
-    --accent: #5b7cfa;
+    /* ---- Accents — electric indigo/violet primary, cyan secondary,
+       lavender for text highlights. This is the intentional hue shift
+       away from the previous blue-indigo system: violet reads as
+       "intelligence lab," not "corporate SaaS blue." ---- */
+    --accent: #7c3aed;
+    --accent-indigo: #6366f1;
     --accent-2: #22d3ee;
-    --accent-rgb: 91, 124, 250;
+    --highlight: #c4b5fd;
+    --accent-rgb: 124, 58, 237;
     --accent-2-rgb: 34, 211, 238;
-    --accent-soft: rgba(91, 124, 250, 0.14);
-    --accent-border: rgba(91, 124, 250, 0.4);
+    --accent-soft: rgba(124, 58, 237, 0.14);
+    --accent-border: rgba(124, 58, 237, 0.4);
     --accent-2-soft: rgba(34, 211, 238, 0.12);
 
     /* ---- Status ---- */
-    --ok: #34d399;
-    --ok-soft: rgba(52, 211, 153, 0.12);
-    --ok-border: rgba(52, 211, 153, 0.35);
-    --warn: #fbbf5a;
-    --warn-soft: rgba(251, 191, 90, 0.12);
-    --warn-border: rgba(251, 191, 90, 0.35);
-    --err: #fb7185;
-    --err-soft: rgba(251, 113, 133, 0.12);
-    --err-border: rgba(251, 113, 133, 0.35);
+    --ok: #10b981;
+    --ok-soft: rgba(16, 185, 129, 0.12);
+    --ok-border: rgba(16, 185, 129, 0.35);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.12);
+    --warn-border: rgba(245, 158, 11, 0.35);
+    --err: #f43f5e;
+    --err-soft: rgba(244, 63, 94, 0.12);
+    --err-border: rgba(244, 63, 94, 0.35);
 
     /* ---- Geometry ---- */
     --radius-sm: 8px;
@@ -113,7 +118,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     margin: 0;
     font-family: var(--font);
     background:
-      radial-gradient(1200px 700px at 15% -10%, rgba(91,124,250,0.10), transparent 60%),
+      radial-gradient(1200px 700px at 15% -10%, rgba(124,58,237,0.11), transparent 60%),
       radial-gradient(900px 600px at 100% 0%, rgba(34,211,238,0.06), transparent 55%),
       var(--bg);
     color: var(--text);
@@ -192,11 +197,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .recent-list { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 3px; padding-bottom: var(--sp-3); }
   .recent-item {
-    display: block; width: 100%; text-align: left; padding: 9px 10px; border-radius: var(--radius-sm);
-    border: 1px solid transparent; background: transparent; cursor: pointer;
+    position: relative; border-radius: var(--radius-sm); border: 1px solid transparent;
   }
   .recent-item:hover { background: var(--surface-1); }
   .recent-item.selected { background: var(--surface-2); border-color: var(--border); }
+  .recent-item-main {
+    display: block; width: 100%; text-align: left; padding: 9px 32px 9px 10px; border-radius: var(--radius-sm);
+    border: none; background: transparent; color: inherit; cursor: pointer;
+  }
   .recent-item .q {
     font-size: 0.79rem; color: var(--text); margin-bottom: 5px; line-height: 1.35;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -239,7 +247,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .badge.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
   .badge.err { background: var(--err-soft); color: var(--err); border-color: var(--err-border); }
   .badge.neutral { background: var(--surface-2); color: var(--text-dim); border-color: var(--border); }
-  .badge.accent { background: var(--accent-soft); color: #b9c6ff; border-color: var(--accent-border); }
+  .badge.accent { background: var(--accent-soft); color: var(--highlight); border-color: var(--accent-border); }
 
   /* ---------------------------------------------------------------
      Topbar
@@ -250,8 +258,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     padding: 0 var(--sp-6); border-bottom: 1px solid var(--border-soft);
     background: rgba(6,8,16,0.7); backdrop-filter: blur(10px); z-index: 20;
   }
-  .menu-toggle { display: none; }
-  @media (max-width: 980px) { .menu-toggle { display: inline-flex; } }
+  button.menu-toggle { display: none; }
+  @media (max-width: 980px) { button.menu-toggle { display: inline-flex; } }
   .icon-btn {
     display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
     border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-1);
@@ -262,7 +270,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .topbar-spacer { flex: 1; }
   .btn-cta {
     display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: var(--radius-sm);
-    border: 1px solid var(--accent-border); background: linear-gradient(135deg, var(--accent), #4a63d8);
+    border: 1px solid var(--accent-border); background: linear-gradient(135deg, var(--accent), #5b21b6);
     color: #fff; font-weight: 650; font-size: 0.85rem; cursor: pointer; box-shadow: 0 6px 20px rgba(var(--accent-rgb),0.25);
     transition: transform 0.12s ease, box-shadow 0.12s ease;
   }
@@ -307,10 +315,26 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .hero h1 {
     font-size: clamp(1.9rem, 3.4vw, 2.75rem); line-height: 1.15; margin-bottom: var(--sp-4);
-    background: linear-gradient(135deg, #ffffff 35%, #c3cdff 75%, var(--accent-2));
+    background: linear-gradient(135deg, #ffffff 35%, var(--highlight) 75%, var(--accent-2));
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
   .hero p { color: var(--text-dim); max-width: 620px; margin: 0 auto; font-size: 1rem; line-height: 1.65; }
+
+  .hero-field { position: absolute; inset: -20px 0 auto 0; height: 300px; z-index: -1; overflow: hidden; opacity: 0.55; mask-image: linear-gradient(180deg, black 55%, transparent 100%); }
+  .hero-field-svg { width: 100%; height: 100%; }
+  .hero-field-node { fill: var(--accent-2); opacity: 0.5; }
+  .hero-field-edge { stroke: var(--border-strong); stroke-width: 1; opacity: 0.5; }
+  .hero-field-edge.flow { stroke: var(--accent); stroke-dasharray: 3 7; animation: fieldFlow 5s linear infinite; opacity: 0.7; }
+  @keyframes fieldFlow { to { stroke-dashoffset: -40; } }
+
+  .composer-sub { color: var(--text-faint); font-size: 0.82rem; margin: -6px 0 var(--sp-4); }
+
+  .btn-example {
+    display: inline-flex; align-items: center; gap: 7px; padding: 10px 16px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: transparent; color: var(--text-dim); font-size: 0.85rem;
+    font-weight: 600; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease;
+  }
+  .btn-example:hover { border-color: var(--border-strong); color: var(--text); }
 
   .composer {
     position: relative; border-radius: var(--radius-xl); padding: 2px;
@@ -336,7 +360,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .btn-submit {
     display: inline-flex; align-items: center; gap: 9px; padding: 11px 22px; border-radius: var(--radius);
     border: none; background: linear-gradient(135deg, var(--accent-2), var(--accent));
-    color: #060810; font-weight: 750; font-size: 0.9rem; cursor: pointer;
+    color: var(--bg); font-weight: 750; font-size: 0.9rem; cursor: pointer;
     box-shadow: 0 8px 26px rgba(var(--accent-2-rgb), 0.25);
     transition: transform 0.12s ease, box-shadow 0.12s ease;
   }
@@ -456,6 +480,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .inference-strip .label { font-weight: 700; font-size: 0.88rem; }
   .inference-strip .sub { color: var(--text-dim); font-size: 0.78rem; margin-top: 1px; }
 
+  .researching-strip {
+    margin-top: var(--sp-5); padding: var(--sp-4); border-radius: var(--radius);
+    display: flex; align-items: center; gap: var(--sp-3); border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+  }
+  .researching-strip .label { font-weight: 700; font-size: 0.88rem; color: var(--highlight); }
+  .researching-strip .sub { color: var(--text-dim); font-size: 0.78rem; margin-top: 1px; }
+
   .error-banner { padding: var(--sp-4); border-radius: var(--radius); background: var(--err-soft); border: 1px solid var(--err-border); margin-bottom: var(--sp-4); }
   .error-banner .title { font-weight: 700; color: var(--err); margin-bottom: 4px; }
 
@@ -487,13 +519,21 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
      Evidence explorer
   --------------------------------------------------------------- */
   .source-badge { font-size: 0.64rem; font-weight: 750; letter-spacing: 0.04em; padding: 3px 8px; border-radius: 5px; text-transform: uppercase; }
-  .source-badge.paper { background: rgba(91,124,250,0.15); color: #a9b8ff; }
+  .source-badge.paper { background: rgba(99,102,241,0.16); color: #b4bbff; }
   .source-badge.doc { background: rgba(34,211,238,0.14); color: #7fe3f5; }
   .source-badge.github { background: rgba(160,160,170,0.16); color: #d4d4dc; }
   .source-badge.graph { background: rgba(52,211,153,0.14); color: #7be8c4; }
   .source-badge.arxiv { background: rgba(251,191,90,0.15); color: #ffd08a; }
   .source-badge.web { background: rgba(251,113,133,0.14); color: #ffb0bb; }
   .source-badge.other { background: var(--surface-2); color: var(--text-dim); }
+
+  .evidence-filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: var(--sp-4); }
+  .filter-chip {
+    padding: 6px 13px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-1);
+    color: var(--text-dim); font-size: 0.76rem; font-weight: 600; cursor: pointer; transition: all 0.12s ease;
+  }
+  .filter-chip:hover { border-color: var(--border-strong); }
+  .filter-chip.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--highlight); }
 
   .evidence-cluster { margin-bottom: var(--sp-3); }
   .evidence-cluster-head {
@@ -580,20 +620,75 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
   /* ---------------------------------------------------------------
-     About modal
+     Dialog system — used for the delete confirmation (built on
+     demand via JS/confirmDialog(), never static markup)
   --------------------------------------------------------------- */
   .modal-scrim {
-    display: none; position: fixed; inset: 0; z-index: 60; background: rgba(2,4,10,0.65); backdrop-filter: blur(3px);
+    display: flex; position: fixed; inset: 0; z-index: 60; background: rgba(2,4,10,0.65); backdrop-filter: blur(3px);
     align-items: center; justify-content: center; padding: var(--sp-5);
+    animation: scrimIn 0.15s ease both;
   }
-  .modal-scrim.show { display: flex; }
+  @keyframes scrimIn { from { opacity: 0; } to { opacity: 1; } }
   .modal-box {
-    max-width: 480px; width: 100%; background: var(--surface-1); border: 1px solid var(--border-strong);
+    max-width: 440px; width: 100%; background: var(--surface-1); border: 1px solid var(--border-strong);
     border-radius: var(--radius-lg); padding: var(--sp-6); box-shadow: var(--shadow-lg);
+    animation: modalIn 0.18s cubic-bezier(.2,.8,.2,1) both;
   }
+  @keyframes modalIn { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
   .modal-box h3 { margin-bottom: var(--sp-3); }
   .modal-box p { color: var(--text-dim); font-size: 0.86rem; line-height: 1.6; margin: 0 0 var(--sp-3); }
-  .modal-close { margin-top: var(--sp-4); padding: 8px 16px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-2); cursor: pointer; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: var(--sp-3); margin-top: var(--sp-5); }
+  .modal-close, .btn-secondary {
+    padding: 9px 16px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text); cursor: pointer; font-weight: 600; font-size: 0.85rem;
+  }
+  .btn-secondary:hover { border-color: var(--border-strong); }
+  .btn-danger {
+    padding: 9px 16px; border-radius: var(--radius-sm); border: 1px solid var(--err-border);
+    background: var(--err-soft); color: #ffd7dd; cursor: pointer; font-weight: 650; font-size: 0.85rem;
+  }
+  .btn-danger:hover { background: rgba(244,63,94,0.22); }
+
+  /* ---------------------------------------------------------------
+     Toast system
+  --------------------------------------------------------------- */
+  .toast-stack {
+    position: fixed; right: var(--sp-5); bottom: var(--sp-5); z-index: 80;
+    display: flex; flex-direction: column; gap: var(--sp-2); max-width: min(360px, calc(100vw - 2 * var(--sp-5)));
+  }
+  .toast {
+    display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: var(--radius);
+    background: var(--surface-1); border: 1px solid var(--border-strong); box-shadow: var(--shadow-lg);
+    font-size: 0.84rem; color: var(--text); animation: toastIn 0.22s cubic-bezier(.2,.8,.2,1) both;
+  }
+  .toast.leaving { animation: toastOut 0.18s ease both; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes toastOut { to { opacity: 0; transform: translateX(12px); } }
+  .toast .icon { flex-shrink: 0; }
+  .toast.ok .icon { color: var(--ok); }
+  .toast.err .icon { color: var(--err); }
+  .toast.warn .icon { color: var(--warn); }
+  .toast.info .icon { color: var(--accent-2); }
+
+  /* ---------------------------------------------------------------
+     Sidebar: primary CTA + About link active state + delete controls
+  --------------------------------------------------------------- */
+  .sidebar-new-research { padding: 0 var(--sp-4) var(--sp-4); }
+  .btn-cta-block { width: 100%; justify-content: center; }
+  .about-link.active-link { color: var(--accent-2); }
+  .recent-item .item-delete { position: absolute; top: 7px; right: 7px; opacity: 0; }
+  .recent-item:hover .item-delete, .recent-item:focus-within .item-delete { opacity: 1; }
+  .run-card .item-delete { opacity: 0; }
+  .run-card:hover .item-delete, .run-card:focus-within .item-delete { opacity: 1; }
+  .icon-danger-btn {
+    display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+    border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--text-faint);
+    cursor: pointer; transition: background 0.12s ease, color 0.12s ease;
+  }
+  .icon-danger-btn:hover, .icon-danger-btn:focus-visible { background: var(--err-soft); color: var(--err); border-color: var(--err-border); }
+  @media (hover: none) {
+    .recent-item .item-delete, .run-card .item-delete { opacity: 1; }
+  }
 
   /* ---------------------------------------------------------------
      Research Fabric — signature orchestration visual (hub + radial
@@ -659,7 +754,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .run-card {
     background: linear-gradient(180deg, var(--surface-1), var(--surface));
     border: 1px solid var(--border-soft); border-radius: var(--radius-lg); padding: var(--sp-5);
-    cursor: pointer; transition: border-color 0.15s ease, transform 0.15s ease;
+    transition: border-color 0.15s ease, transform 0.15s ease;
     display: flex; flex-direction: column; gap: var(--sp-3);
   }
   .run-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
@@ -671,7 +766,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .runs-card-grid.solo .run-card-q { font-size: 1.25rem; -webkit-line-clamp: 3; }
   .run-card-stats { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
-  .run-card-cta { margin-top: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--accent-2); font-size: 0.82rem; font-weight: 650; }
+  .run-card-cta {
+    margin-top: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--accent-2);
+    font-size: 0.82rem; font-weight: 650; background: none; border: none; padding: 0; cursor: pointer;
+    align-self: flex-start; font-family: inherit;
+  }
+  .run-card-cta:hover { text-decoration: underline; }
 
   /* Reusable small stat chip — used in run cards, run header, report */
   .run-stat-chip {
@@ -713,6 +813,26 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .name-with-icon .icon { color: var(--text-dim); }
 
   /* ---------------------------------------------------------------
+     About — architecture stepper + tech stack chips
+  --------------------------------------------------------------- */
+  .arch-stepper { position: relative; padding-left: 4px; }
+  .arch-step { position: relative; display: flex; gap: var(--sp-4); padding: var(--sp-3) 0 var(--sp-3) 0; }
+  .arch-step:not(:last-child)::before {
+    content: ''; position: absolute; left: 19px; top: 46px; bottom: -4px; width: 1px; background: var(--border-strong);
+  }
+  .arch-step-icon {
+    width: 40px; height: 40px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--accent-2); display: flex; align-items: center; justify-content: center; flex-shrink: 0; z-index: 1;
+  }
+  .arch-step-name { font-weight: 700; font-size: 0.92rem; margin-bottom: 2px; }
+  .arch-step-desc { color: var(--text-dim); font-size: 0.82rem; line-height: 1.55; max-width: 62ch; }
+
+  .tech-chip-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--sp-3); }
+  .tech-chip { padding: var(--sp-3) var(--sp-4); border-radius: var(--radius); border: 1px solid var(--border-soft); background: var(--surface-1); }
+  .tech-chip-name { font-weight: 650; font-size: 0.86rem; margin-bottom: 3px; }
+  .tech-chip-note { color: var(--text-faint); font-size: 0.76rem; line-height: 1.45; }
+
+  /* ---------------------------------------------------------------
      Page-switch motion — deliberately NOT applied on poll refresh
   --------------------------------------------------------------- */
   .page-enter { animation: pageIn 0.32s ease both; }
@@ -735,6 +855,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     .pill { padding: 7px 9px; }
     .btn-cta { padding: 9px 12px; }
     .btn-cta .cta-label { display: none; }
+
+    .composer-foot { flex-direction: column; align-items: stretch; }
+    .composer-foot > div { display: flex; flex-direction: column; }
+    .btn-example, .btn-submit { width: 100%; justify-content: center; white-space: nowrap; }
   }
 </style>
 </head>
@@ -742,6 +866,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <a href="#main-content" class="visually-hidden">Skip to main content</a>
 <div id="api-down" class="api-down-banner" role="alert">Unable to reach the SYNQ API — retrying…</div>
 <div class="sidebar-scrim" id="scrim"></div>
+<div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+<div id="dialog-root"></div>
 
 <div class="shell">
   <aside class="sidebar" id="sidebar" aria-label="Navigation">
@@ -757,9 +883,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
 
+    <div class="sidebar-new-research">
+      <button class="btn-cta btn-cta-block" id="sidebar-new-research-btn"><svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg><span>&nbsp;New Research</span></button>
+    </div>
+
     <nav class="primary-nav" aria-label="Sections">
       <button class="nav-item active" data-tab="command"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polygon points="16.2,7.8 14.1,14.1 7.8,16.2 9.9,9.9"></polygon></svg></span> Command Center</button>
-      <button class="nav-item" data-tab="runs"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12,7 12,12 15.5,14"></polyline></svg></span> Research Runs</button>
+      <button class="nav-item" data-tab="runs"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12,7 12,12 15.5,14"></polyline></svg></span> Research</button>
       <button class="nav-item" data-tab="agents"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="2.6"></circle><circle cx="6" cy="12" r="2.6"></circle><circle cx="18" cy="19" r="2.6"></circle><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"></line><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"></line></svg></span> Agents</button>
       <button class="nav-item" data-tab="analytics"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="20" x2="6" y2="14"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="18" y1="20" x2="18" y2="10"></line></svg></span> Analytics</button>
     </nav>
@@ -776,7 +906,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <span class="dot ok" id="sidebar-status-dot"></span>
         <span id="sidebar-status-text">System Operational</span>
       </div>
-      <button class="about-link" id="about-btn">About SYNQ</button>
+      <div class="sys-status-row" id="sidebar-inference-row">
+        <span class="dot neutral" id="sidebar-inference-dot"></span>
+        <span id="sidebar-inference-text">Checking inference…</span>
+      </div>
+      <button class="about-link" id="about-btn" data-tab="about">About SYNQ</button>
     </div>
   </aside>
 
@@ -797,16 +931,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="page" id="page-runs" style="display:none;"></div>
       <div class="page" id="page-agents" style="display:none;"></div>
       <div class="page" id="page-analytics" style="display:none;"></div>
+      <div class="page" id="page-about" style="display:none;"></div>
     </main>
-  </div>
-</div>
-
-<div class="modal-scrim" id="about-modal">
-  <div class="modal-box">
-    <h3>About SYNQ</h3>
-    <p>SYNQ is an autonomous multi-agent research engine: a natural-language question is classified, planned, and dispatched to specialized retrieval agents running concurrently. Their findings are fused into content-derived evidence clusters, reasoned over, verified claim-by-claim against that evidence, reflected on for gaps, and assembled into a cited report — every stage timed and traced.</p>
-    <p>When no live LLM is configured, reasoning falls back to a deterministic template derived from the same real evidence — always labeled as such in the interface, never presented as model output.</p>
-    <button class="modal-close" id="about-close">Close</button>
   </div>
 </div>
 
@@ -823,6 +949,7 @@ const state = {
   runs: [],
   pollHandle: null,
   apiHealthy: true,
+  notifiedRunIds: new Set(),
 };
 
 /* =====================================================================
@@ -908,6 +1035,10 @@ function icon(name, size) {
     'chevron-down': () => [PL('6,9 12,15 18,9')],
     'arrow-right': () => [L(5, 12, 19, 12), PL('12,5 19,12 12,19')],
     grid: () => [R(3, 3, 7, 7, 1), R(14, 3, 7, 7, 1), R(14, 14, 7, 7, 1), R(3, 14, 7, 7, 1)],
+    trash: () => [PL('3,6 5,6 21,6'), P('M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6'), L(10, 11, 10, 17), L(14, 11, 14, 17)],
+    filter: () => [PG('4,4 20,4 14,13 14,19 10,21 10,13')],
+    users: () => [P('M17 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'), C(9, 7, 4), P('M23 21v-2a4 4 0 0 0-3-3.87'), P('M16 3.13a4 4 0 0 1 0 7.75')],
+    zap: () => [PG('13,2 4,14 12,14 11,22 20,10 12,10')],
   };
   (SHAPES[name] || SHAPES.grid)().forEach((node) => svg.appendChild(node));
   return svg;
@@ -928,11 +1059,99 @@ function setApiHealthy(ok) {
   if (state.apiHealthy === ok) return;
   state.apiHealthy = ok;
   qs('#api-down').classList.toggle('show', !ok);
+  showToast(ok ? 'Connection restored' : 'Unable to reach SYNQ', ok ? 'ok' : 'err');
+}
+
+/* =====================================================================
+   Toast system — lightweight, non-spammy event notifications
+===================================================================== */
+function showToast(message, kind) {
+  kind = kind || 'info';
+  const stack = qs('#toast-stack');
+  const iconName = { ok: 'check-circle', err: 'alert-triangle', warn: 'alert-triangle', info: 'activity' }[kind] || 'activity';
+  const toast = el('div', { class: `toast ${kind}`, role: 'status' }, [icon(iconName, 17), el('span', {}, message)]);
+  stack.appendChild(toast);
+  setTimeout(() => {
+    toast.classList.add('leaving');
+    setTimeout(() => toast.remove(), 220);
+  }, 3400);
+}
+
+/* =====================================================================
+   Dialog system — confirmDialog(opts) resolves true/false; built and
+   torn down on demand, never left as dead markup in the page.
+===================================================================== */
+function confirmDialog({ title, message, confirmLabel, danger }) {
+  return new Promise((resolve) => {
+    const root = qs('#dialog-root');
+    function close(result) {
+      document.removeEventListener('keydown', onKeydown);
+      root.innerHTML = '';
+      resolve(result);
+    }
+    function onKeydown(e) { if (e.key === 'Escape') close(false); }
+    const cancelBtn = el('button', { class: 'btn-secondary', type: 'button' }, 'Cancel');
+    cancelBtn.addEventListener('click', () => close(false));
+    const confirmBtn = el('button', { class: danger ? 'btn-danger' : 'btn-secondary', type: 'button' }, confirmLabel || 'Confirm');
+    confirmBtn.addEventListener('click', () => close(true));
+    const scrim = el('div', { class: 'modal-scrim' }, el('div', { class: 'modal-box', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title }, [
+      el('h3', {}, title),
+      el('p', {}, message),
+      el('div', { class: 'modal-actions' }, [cancelBtn, confirmBtn]),
+    ]));
+    scrim.addEventListener('click', (e) => { if (e.target === scrim) close(false); });
+    root.appendChild(scrim);
+    document.addEventListener('keydown', onKeydown);
+    cancelBtn.focus();
+  });
+}
+
+/* =====================================================================
+   Delete research — validated server-side (404 on unknown id); on
+   success removes it from local state/UI and re-syncs fleet stats.
+===================================================================== */
+async function deleteRun(runId, queryText) {
+  const ok = await confirmDialog({
+    title: 'Delete research?',
+    message: 'This will permanently remove this research run and its associated result data.',
+    confirmLabel: 'Delete Research',
+    danger: true,
+  });
+  if (!ok) return;
+
+  let res;
+  try {
+    res = await fetch(`/research/${runId}`, { method: 'DELETE' });
+  } catch (e) {
+    showToast('Unable to delete research. Please try again.', 'err');
+    return;
+  }
+  if (!res.ok && res.status !== 404) {
+    showToast('Unable to delete research. Please try again.', 'err');
+    return;
+  }
+  state.runs = state.runs.filter(r => r.run_id !== runId);
+  if (state.selectedRunId === runId) { state.selectedRunId = null; renderCommand(); }
+  renderRecentSidebar();
+  if (state.tab === 'runs') renderRunsPage();
+  refreshRuns();
+  showToast('Research deleted', 'ok');
+}
+function deleteButton(runId, queryText) {
+  const btn = el('button', { class: 'icon-danger-btn item-delete', type: 'button', 'aria-label': 'Delete research', title: 'Delete research' }, icon('trash', 14));
+  btn.addEventListener('click', (e) => { e.stopPropagation(); deleteRun(runId, queryText); });
+  return btn;
 }
 
 /* =====================================================================
    Domain metadata (real architecture facts, not runtime fabrication)
 ===================================================================== */
+const STAGE_LABELS = {
+  intent: 'Understanding the question', plan: 'Planning the investigation',
+  run_agents: 'Dispatching research agents', fuse: 'Fusing evidence', reason: 'Reasoning',
+  verify: 'Verifying claims', bump_loop: 'Re-checking evidence', reflect: 'Reflecting',
+  memory: 'Consolidating memory', report: 'Writing the report',
+};
 const AGENT_META = {
   research_agent: { name: 'Research Agent', role: 'Curated research corpus — hybrid BM25 + vector search, reranked', tool: 'vector_search', icon: 'search' },
   knowledge_agent: { name: 'Knowledge Agent', role: 'Internal documentation & benchmark notes', tool: 'documentation_search', icon: 'book-open' },
@@ -1034,16 +1253,21 @@ async function refreshHealth() {
   const { ok, body } = await apiGet('/health');
   const dot = qs('#health-dot'), text = qs('#health-text');
   const sDot = qs('#sidebar-status-dot'), sText = qs('#sidebar-status-text');
+  const iDot = qs('#sidebar-inference-dot'), iText = qs('#sidebar-inference-text');
   if (!ok) {
     dot.className = 'dot err'; text.textContent = 'API unreachable';
     sDot.className = 'dot err'; sText.textContent = 'System Unreachable';
+    iDot.className = 'dot neutral'; iText.textContent = 'Inference status unknown';
     return;
   }
   dot.className = 'dot ok'; sDot.className = 'dot ok pulse';
+  sText.textContent = 'System Operational';
   const active = body.active_llm || 'unknown';
-  const label = active.startsWith('stub') ? 'Fallback ready' : active.startsWith('bedrock') ? 'Bedrock configured' : 'Backend online';
+  const isFallback = active.startsWith('stub');
+  const label = isFallback ? 'Fallback ready' : active.startsWith('bedrock') ? 'Bedrock configured' : 'Backend online';
   text.textContent = `${label} · ${active}`;
-  sText.textContent = label;
+  iDot.className = 'dot ' + (isFallback ? 'warn' : 'ok');
+  iText.textContent = label;
 }
 
 /* =====================================================================
@@ -1069,18 +1293,19 @@ function renderRecentSidebar() {
   list.innerHTML = '';
   if (!state.runs.length) { list.appendChild(el('div', { class: 'recent-empty' }, 'No research runs yet.')); return; }
   state.runs.slice(0, 8).forEach(r => {
-    list.appendChild(el('button', {
-      class: 'recent-item' + (r.run_id === state.selectedRunId ? ' selected' : ''),
-      role: 'listitem', onclick: () => selectRun(r.run_id),
-    }, [
-      el('div', { class: 'q' }, r.query || '(empty query)'),
-      el('div', { class: 'meta' }, [
-        el('span', { class: `dot ${badgeClassFor(r.status)}` }),
-        el('span', {}, r.status),
-        el('span', {}, '·'),
-        el('span', {}, relTime(r.created_at)),
+    const item = el('div', { class: 'recent-item' + (r.run_id === state.selectedRunId ? ' selected' : ''), role: 'listitem' }, [
+      el('button', { class: 'recent-item-main', onclick: () => selectRun(r.run_id) }, [
+        el('div', { class: 'q' }, r.query || '(empty query)'),
+        el('div', { class: 'meta' }, [
+          el('span', { class: `dot ${badgeClassFor(r.status)}` }),
+          el('span', {}, r.status),
+          el('span', {}, '·'),
+          el('span', {}, relTime(r.created_at)),
+        ]),
       ]),
-    ]));
+      deleteButton(r.run_id, r.query),
+    ]);
+    list.appendChild(item);
   });
 }
 
@@ -1095,12 +1320,14 @@ function selectRun(runId) {
 /* =====================================================================
    Tabs
 ===================================================================== */
-const TAB_TITLES = { command: 'Command Center', runs: 'Research Runs', agents: 'Agents', analytics: 'Analytics' };
+const TAB_TITLES = { command: 'Command Center', runs: 'Research', agents: 'Agents', analytics: 'Analytics', about: 'About' };
+const ALL_TABS = ['command', 'runs', 'agents', 'analytics', 'about'];
 function setTab(tab) {
   state.tab = tab;
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  qs('#about-btn').classList.toggle('active-link', tab === 'about');
   qs('#topbar-title').textContent = TAB_TITLES[tab];
-  ['command', 'runs', 'agents', 'analytics'].forEach(t => { qs(`#page-${t}`).style.display = t === tab ? '' : 'none'; });
+  ALL_TABS.forEach(t => { qs(`#page-${t}`).style.display = t === tab ? '' : 'none'; });
   const activeEl = qs(`#page-${tab}`);
   activeEl.classList.remove('page-enter');
   void activeEl.offsetWidth;
@@ -1108,6 +1335,7 @@ function setTab(tab) {
   if (tab === 'runs') renderRunsPage();
   if (tab === 'agents') renderAgentsPage();
   if (tab === 'analytics') renderAnalyticsPage();
+  if (tab === 'about') renderAboutPage();
   closeMobileSidebar();
 }
 function closeMobileSidebar() {
@@ -1121,42 +1349,69 @@ qs('#menu-toggle').addEventListener('click', () => {
   qs('#menu-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
 });
 qs('#scrim').addEventListener('click', closeMobileSidebar);
-qs('#new-research-btn').addEventListener('click', () => {
+function startNewResearch() {
   state.selectedRunId = null;
   setTab('command'); renderRecentSidebar(); renderCommand();
   setTimeout(() => qs('#query-input')?.focus(), 60);
-});
-qs('#about-btn').addEventListener('click', () => qs('#about-modal').classList.add('show'));
-qs('#about-close').addEventListener('click', () => qs('#about-modal').classList.remove('show'));
-qs('#about-modal').addEventListener('click', (e) => { if (e.target.id === 'about-modal') qs('#about-modal').classList.remove('show'); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') qs('#about-modal').classList.remove('show'); });
+}
+qs('#new-research-btn').addEventListener('click', startNewResearch);
+qs('#sidebar-new-research-btn').addEventListener('click', () => { startNewResearch(); closeMobileSidebar(); });
+qs('#about-btn').addEventListener('click', () => setTab('about'));
 
 /* =====================================================================
    Command Center — empty state / composer
 ===================================================================== */
 const QUERY_MAX = 4000;
 
+/* =====================================================================
+   Hero visual — a faint static "intelligence field": a sparse node
+   network with a couple of slow signal-flow lines. Pure SVG/CSS, no
+   canvas, no particle system — restrained on purpose (prefers-reduced-
+   motion already neutralizes the two animated lines globally).
+===================================================================== */
+function heroField() {
+  const W = 900, H = 280;
+  const nodes = [
+    [70, 60], [180, 140], [90, 210], [260, 40], [320, 170],
+    [460, 90], [430, 220], [600, 50], [640, 190], [760, 110],
+    [820, 200], [540, 250], [220, 250], [700, 30],
+  ];
+  const edges = [[0,1],[1,2],[1,3],[3,4],[4,5],[5,6],[5,7],[7,8],[8,9],[9,10],[6,11],[2,12],[7,13],[4,11]];
+  const svg = svgEl('svg', { class: 'hero-field-svg', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'xMidYMid slice' });
+  edges.forEach(([a, b], i) => {
+    const [x1, y1] = nodes[a], [x2, y2] = nodes[b];
+    svg.appendChild(svgEl('line', { class: 'hero-field-edge' + (i % 5 === 0 ? ' flow' : ''), x1, y1, x2, y2 }));
+  });
+  nodes.forEach(([x, y], i) => {
+    svg.appendChild(svgEl('circle', { class: 'hero-field-node', cx: x, cy: y, r: i % 3 === 0 ? 3 : 2 }));
+  });
+  return svg;
+}
+
 function renderComposerLanding() {
   const page = qs('#page-command');
   page.innerHTML = '';
 
   page.appendChild(el('div', { class: 'hero' }, [
+    el('div', { class: 'hero-field', 'aria-hidden': 'true' }, heroField()),
     el('p', { class: 'eyebrow', style: 'text-align:center;' }, 'Autonomous Research Engine'),
-    el('h1', {}, ['Research anything.', el('br'), 'SYNQ does the investigation.']),
-    el('p', {}, 'SYNQ autonomously plans investigations, coordinates specialized research agents, fuses evidence, verifies claims, and produces a structured research report.'),
+    el('h1', {}, ['Research, reason, verify.']),
+    el('p', {}, 'Turn complex questions into evidence-grounded research. SYNQ coordinates specialized agents, fuses evidence, verifies claims, and produces structured reports.'),
   ]));
 
+  const EXAMPLE_QUERY = 'Compare the latest approaches to reducing hallucinations in RAG systems';
   const textarea = el('textarea', {
     id: 'query-input', maxlength: String(QUERY_MAX),
-    placeholder: 'Compare the latest approaches to reducing hallucinations in RAG systems…',
+    placeholder: 'What would you like SYNQ to investigate?',
     'aria-label': 'What would you like SYNQ to investigate?',
   });
   const counter = el('span', { class: 'char-count' }, `0 / ${QUERY_MAX}`);
-  textarea.addEventListener('input', () => {
+  const updateCounter = () => {
     const n = textarea.value.length;
     counter.textContent = `${n} / ${QUERY_MAX}`;
     counter.classList.toggle('near-limit', n > QUERY_MAX * 0.9);
-  });
+  };
+  textarea.addEventListener('input', updateCounter);
   const submitBtn = el('button', { class: 'btn-submit', type: 'button' }, ['Start Research', el('span', {}, '→')]);
   const errorSlot = el('div', { class: 'composer-error' });
 
@@ -1174,21 +1429,27 @@ function renderComposerLanding() {
     }
     const job = await res.json();
     state.selectedRunId = job.run_id;
+    showToast('Research started', 'info');
     refreshRuns(); renderCommand();
   });
 
+  const exampleBtn = el('button', { class: 'btn-example', type: 'button' }, [icon('zap', 14), el('span', {}, 'Example Research')]);
+  exampleBtn.addEventListener('click', () => { textarea.value = EXAMPLE_QUERY; updateCounter(); textarea.focus(); });
+
   page.appendChild(el('div', { class: 'composer' }, el('div', { class: 'composer-inner' }, [
     el('label', { for: 'query-input' }, 'What would you like SYNQ to investigate?'),
+    el('p', { class: 'composer-sub' }, 'Ask a complex question. SYNQ will plan the investigation and coordinate the appropriate research agents.'),
     textarea,
-    el('div', { class: 'composer-foot' }, [counter, submitBtn]),
+    el('div', { class: 'composer-foot' }, [counter, el('div', { style: 'display:flex; gap:10px; align-items:center;' }, [exampleBtn, submitBtn])]),
     errorSlot,
   ])));
 
   page.appendChild(el('div', { class: 'capability-strip' }, [
-    capChip('share-2', '7', 'Specialized Agents'),
-    capChip('layers', null, 'Evidence Grounded'),
-    capChip('shield', null, 'Claim Verification'),
     capChip('compass', null, 'Autonomous Planning'),
+    capChip('share-2', null, 'Multi-Agent Research'),
+    capChip('layers', null, 'Evidence Fusion'),
+    capChip('shield', null, 'Claim Verification'),
+    capChip('file-text', null, 'Grounded Reports'),
   ]));
 
   page.appendChild(el('div', { class: 'section', style: 'margin-top: 64px;' }, [
@@ -1237,6 +1498,11 @@ async function renderCommand() {
 
   renderRunWorkspace(job, trace);
 
+  if ((job.status === 'completed' || job.status === 'failed') && !state.notifiedRunIds.has(job.run_id)) {
+    state.notifiedRunIds.add(job.run_id);
+    showToast(job.status === 'completed' ? 'Research completed' : 'Research run failed', job.status === 'completed' ? 'ok' : 'err');
+  }
+
   clearTimeout(state.pollHandle);
   if (job.status === 'queued' || job.status === 'running') {
     state.pollHandle = setTimeout(() => { if (state.selectedRunId === job.run_id) { renderCommand(); refreshRuns(); } }, 1200);
@@ -1276,6 +1542,13 @@ function runSummaryCard(job, r) {
     card.appendChild(el('div', { class: `inference-strip ${inf.isFallback ? 'fallback' : 'real'}` }, [
       el('span', { class: 'inference-icon' }, icon(inf.isFallback ? 'refresh-cw' : 'check-circle', 18)),
       el('div', {}, [el('div', { class: 'label' }, inf.label), el('div', { class: 'sub' }, inf.sub)]),
+    ]));
+  }
+  if (job.status === 'queued' || job.status === 'running') {
+    const phaseLabel = job.status === 'queued' ? 'Queued — starting shortly' : (STAGE_LABELS[job.current_stage] || 'Working');
+    card.appendChild(el('div', { class: 'researching-strip' }, [
+      el('span', { class: 'dot ok pulse' }),
+      el('div', {}, [el('div', { class: 'label' }, 'Researching'), el('div', { class: 'sub' }, phaseLabel)]),
     ]));
   }
   return card;
@@ -1372,7 +1645,7 @@ function researchFabricDiagram(plan, r, job) {
   const svg = svgEl('svg', { class: 'fabric-svg', viewBox: `0 0 ${W} ${totalH}`, width: W, height: totalH, role: 'img', 'aria-label': 'Research orchestration diagram' });
   svg.appendChild(svgEl('defs', {}, svgEl('radialGradient', { id: 'fabricHub' }, [
     svgEl('stop', { offset: '0%', 'stop-color': 'var(--accent)' }),
-    svgEl('stop', { offset: '100%', 'stop-color': '#2a3a8f' }),
+    svgEl('stop', { offset: '100%', 'stop-color': '#4c1d95' }),
   ])));
 
   // Edges: hub -> each dispatched agent
@@ -1491,7 +1764,7 @@ function agentNetworkDiagram(agentCalls) {
   const svg = svgEl('svg', { class: 'constellation-svg', viewBox: `0 0 ${size} ${size}`, width: '100%', height: size, role: 'img', 'aria-label': 'Agent network — select an agent for details' });
   svg.appendChild(svgEl('defs', {}, svgEl('radialGradient', { id: 'hubGradient' }, [
     svgEl('stop', { offset: '0%', 'stop-color': 'var(--accent)' }),
-    svgEl('stop', { offset: '100%', 'stop-color': '#2a3a8f' }),
+    svgEl('stop', { offset: '100%', 'stop-color': '#4c1d95' }),
   ])));
   const keys = Object.keys(AGENT_META);
   const callByKey = Object.fromEntries((agentCalls || []).map(a => [a.agent, a]));
@@ -1580,43 +1853,69 @@ function reportCard(r) {
 function evidenceCard(r) {
   const card = el('div', { class: 'card' });
   card.appendChild(el('div', { class: 'section-head' }, [el('h2', { class: 'section-title' }, 'Evidence Explorer'), el('span', { class: 'faint', style: 'font-size:0.78rem;' }, `${r.evidence.length} items`)]));
-  const byCluster = {};
-  r.evidence.forEach(e => { (byCluster[e.cluster] = byCluster[e.cluster] || []).push(e); });
-  Object.entries(byCluster).forEach(([cluster, items]) => {
-    const wrap = el('div', { class: 'evidence-cluster' });
-    const itemsEl = el('div', { class: 'evidence-items', style: 'display:none;' });
-    const head = el('button', { class: 'evidence-cluster-head' }, [
-      el('span', { class: 'name' }, cluster),
-      el('span', { class: 'cluster-right' }, [el('span', { class: 'count' }, `${items.length} item${items.length === 1 ? '' : 's'}`), icon('chevron-down', 14)]),
-    ]);
-    head.addEventListener('click', () => {
-      const open = itemsEl.style.display === 'none';
-      itemsEl.style.display = open ? '' : 'none';
-      head.classList.toggle('open', open);
+
+  const sourceTypes = [...new Set(r.evidence.map(e => e.source))];
+  let activeFilter = 'All';
+  const filterRow = el('div', { class: 'evidence-filter-row' });
+  const clustersRoot = el('div', {});
+
+  function renderFilters() {
+    filterRow.innerHTML = '';
+    const makeChip = (label, value) => {
+      const chip = el('button', { class: 'filter-chip' + (activeFilter === value ? ' active' : ''), type: 'button' }, label);
+      chip.addEventListener('click', () => { activeFilter = value; renderFilters(); renderClusters(); });
+      return chip;
+    };
+    filterRow.appendChild(makeChip('All', 'All'));
+    sourceTypes.forEach(st => filterRow.appendChild(makeChip(sourceMeta(st).label, st)));
+  }
+
+  function renderClusters() {
+    clustersRoot.innerHTML = '';
+    const filtered = activeFilter === 'All' ? r.evidence : r.evidence.filter(e => e.source === activeFilter);
+    const byCluster = {};
+    filtered.forEach(e => { (byCluster[e.cluster] = byCluster[e.cluster] || []).push(e); });
+    if (!Object.keys(byCluster).length) { clustersRoot.appendChild(el('p', { class: 'faint', style: 'padding: var(--sp-3) 0;' }, 'No evidence matches this filter.')); return; }
+    Object.entries(byCluster).forEach(([cluster, items]) => {
+      const wrap = el('div', { class: 'evidence-cluster' });
+      const itemsEl = el('div', { class: 'evidence-items', style: 'display:none;' });
+      const head = el('button', { class: 'evidence-cluster-head' }, [
+        el('span', { class: 'name' }, cluster),
+        el('span', { class: 'cluster-right' }, [el('span', { class: 'count' }, `${items.length} item${items.length === 1 ? '' : 's'}`), icon('chevron-down', 14)]),
+      ]);
+      head.addEventListener('click', () => {
+        const open = itemsEl.style.display === 'none';
+        itemsEl.style.display = open ? '' : 'none';
+        head.classList.toggle('open', open);
+      });
+      wrap.appendChild(head);
+      items.forEach(e => {
+        const stanceBadge = e.stance === 'supporting' ? 'ok' : (e.stance === 'contradicting' ? 'err' : 'neutral');
+        const sm = sourceMeta(e.source);
+        const card2 = el('div', { class: 'evidence-card' });
+        card2.appendChild(el('div', { class: 'row1' }, [
+          el('span', { class: `source-badge ${sm.cls}` }, sm.label),
+          el('span', { class: 'cid' }, e.citation_id),
+          el('span', { class: 'claim' }, e.claim),
+          el('span', { class: `badge ${stanceBadge}` }, e.stance),
+        ]));
+        card2.appendChild(el('div', { class: 'evidence-confidence-bar' }, el('span', { style: `width:${Math.round(e.confidence * 100)}%` })));
+        card2.appendChild(el('div', { class: 'detail' }, el('dl', {}, [
+          el('dt', {}, 'Source detail'), el('dd', {}, e.source_detail || '—'),
+          el('dt', {}, 'Confidence'), el('dd', {}, String(e.confidence)),
+          el('dt', {}, 'Agent'), el('dd', {}, e.agent || '—'),
+        ])));
+        card2.addEventListener('click', () => card2.classList.toggle('expanded'));
+        itemsEl.appendChild(card2);
+      });
+      wrap.appendChild(itemsEl);
+      clustersRoot.appendChild(wrap);
     });
-    wrap.appendChild(head);
-    items.forEach(e => {
-      const stanceBadge = e.stance === 'supporting' ? 'ok' : (e.stance === 'contradicting' ? 'err' : 'neutral');
-      const sm = sourceMeta(e.source);
-      const card2 = el('div', { class: 'evidence-card' });
-      card2.appendChild(el('div', { class: 'row1' }, [
-        el('span', { class: `source-badge ${sm.cls}` }, sm.label),
-        el('span', { class: 'cid' }, e.citation_id),
-        el('span', { class: 'claim' }, e.claim),
-        el('span', { class: `badge ${stanceBadge}` }, e.stance),
-      ]));
-      card2.appendChild(el('div', { class: 'evidence-confidence-bar' }, el('span', { style: `width:${Math.round(e.confidence * 100)}%` })));
-      card2.appendChild(el('div', { class: 'detail' }, el('dl', {}, [
-        el('dt', {}, 'Source detail'), el('dd', {}, e.source_detail || '—'),
-        el('dt', {}, 'Confidence'), el('dd', {}, String(e.confidence)),
-        el('dt', {}, 'Agent'), el('dd', {}, e.agent || '—'),
-      ])));
-      card2.addEventListener('click', () => card2.classList.toggle('expanded'));
-      itemsEl.appendChild(card2);
-    });
-    wrap.appendChild(itemsEl);
-    card.appendChild(wrap);
-  });
+  }
+
+  if (sourceTypes.length > 1) { renderFilters(); card.appendChild(filterRow); }
+  renderClusters();
+  card.appendChild(clustersRoot);
   return card;
 }
 
@@ -1732,10 +2031,13 @@ function emptyState(iconName, title, sub, ctaLabel, onClick) {
 
 function runHistoryCard(r) {
   const res = r.result || {};
-  const card = el('div', { class: 'run-card', onclick: () => selectRun(r.run_id) });
+  const card = el('div', { class: 'run-card' });
   card.appendChild(el('div', { class: 'run-card-top' }, [
     el('span', { class: `badge ${badgeClassFor(r.status)}` }, r.status),
-    el('span', { class: 'faint', style: 'font-size:0.72rem;' }, relTime(r.created_at)),
+    el('span', { style: 'display:flex; align-items:center; gap:8px;' }, [
+      el('span', { class: 'faint', style: 'font-size:0.72rem;' }, relTime(r.created_at)),
+      deleteButton(r.run_id, r.query),
+    ]),
   ]));
   card.appendChild(el('div', { class: 'run-card-q' }, r.query || '(empty query)'));
   const stats = el('div', { class: 'run-card-stats' });
@@ -1748,17 +2050,19 @@ function runHistoryCard(r) {
   } else if (r.status === 'failed') {
     stats.appendChild(el('span', { class: 'faint', style: 'font-size:0.78rem;' }, 'This run did not complete.'));
   } else {
-    stats.appendChild(el('span', { class: 'faint', style: 'font-size:0.78rem;' }, r.current_stage ? `Running — ${r.current_stage}` : 'Queued'));
+    stats.appendChild(el('span', { class: 'faint', style: 'font-size:0.78rem;' }, r.current_stage ? `Running — ${STAGE_LABELS[r.current_stage] || r.current_stage}` : 'Queued'));
   }
   card.appendChild(stats);
-  card.appendChild(el('div', { class: 'run-card-cta' }, [el('span', {}, 'View Research'), icon('arrow-right', 15)]));
+  const viewBtn = el('button', { class: 'run-card-cta', type: 'button' }, [el('span', {}, 'View Research'), icon('arrow-right', 15)]);
+  viewBtn.addEventListener('click', () => selectRun(r.run_id));
+  card.appendChild(viewBtn);
   return card;
 }
 
 function renderRunsPage() {
   const page = qs('#page-runs'); page.innerHTML = '';
   page.appendChild(el('div', { class: 'section-head' }, [
-    el('div', {}, [el('p', { class: 'eyebrow' }, 'History'), el('h2', { class: 'section-title', style: 'font-size:1.25rem;' }, 'Research Runs')]),
+    el('div', {}, [el('p', { class: 'eyebrow' }, 'History'), el('h2', { class: 'section-title', style: 'font-size:1.25rem;' }, 'Research')]),
     el('span', { class: 'faint', style: 'font-size:0.78rem;' }, `${state.runs.length} run${state.runs.length === 1 ? '' : 's'}`),
   ]));
   if (!state.runs.length) {
@@ -1845,6 +2149,60 @@ async function renderAnalyticsPage() {
   grid2.appendChild(plainKpi('alert-triangle', 'Failed', String(body.failed)));
   grid2.appendChild(plainKpi('refresh-cw', 'Fallback Inference Rate', body.real_llm_inference_rate != null ? `${Math.round((1 - body.real_llm_inference_rate) * 100)}%` : null));
   page.appendChild(grid2);
+}
+
+/* =====================================================================
+   About / System Architecture
+===================================================================== */
+const ARCHITECTURE_STAGES = [
+  { icon: 'users', name: 'User', desc: 'Submits a natural-language research question.' },
+  { icon: 'cpu', name: 'SYNQ Orchestrator', desc: 'Coordinates the investigation end-to-end via a LangGraph state machine.' },
+  { icon: 'compass', name: 'Planner', desc: "Classifies the query's intent and selects which specialist agents to dispatch." },
+  { icon: 'share-2', name: 'Specialized Agents', desc: 'Research, Knowledge, GitHub, GraphRAG, ArXiv, Web, and Math agents run concurrently.' },
+  { icon: 'layers', name: 'Evidence Fusion', desc: 'Findings are clustered by real shared content into agreements and contradictions.' },
+  { icon: 'activity', name: 'Reasoning', desc: 'Direct synthesis, or Tree-of-Thoughts + Debate when a recommendation is requested.' },
+  { icon: 'shield', name: 'Verification', desc: 'Every claim is checked against the retrieved evidence pool before it reaches the report.' },
+  { icon: 'refresh-cw', name: 'Reflection', desc: 'Confirmed improvements and remaining gaps are identified before finalizing.' },
+  { icon: 'book-open', name: 'Memory', desc: "Durable findings are distilled and consolidated for future runs on the same user's topics." },
+  { icon: 'file-text', name: 'Research Report', desc: 'A structured, cited markdown report with real evaluation metrics.' },
+];
+const TECH_STACK = [
+  { name: 'FastAPI', note: 'Async Python API layer' },
+  { name: 'Python', note: 'LangGraph pipeline and agents' },
+  { name: 'Docker', note: 'Containerized runtime' },
+  { name: 'AWS ECS (Fargate)', note: 'Container orchestration' },
+  { name: 'AWS ALB', note: 'Public load balancing' },
+  { name: 'AWS Bedrock', note: 'Claude inference — with an honestly-labeled deterministic fallback when unavailable' },
+  { name: 'AWS RDS (PostgreSQL)', note: 'Provisioned; the running build currently uses local SQLite/FAISS and is ready to switch backends' },
+  { name: 'Terraform', note: 'Infrastructure as code' },
+  { name: 'FAISS', note: 'Vector search backend (current default)' },
+];
+
+function renderAboutPage() {
+  const page = qs('#page-about'); page.innerHTML = '';
+  page.appendChild(el('p', { class: 'eyebrow' }, 'System Architecture'));
+  page.appendChild(el('h2', { style: 'margin-bottom: 6px;' }, 'About SYNQ'));
+  page.appendChild(el('p', { class: 'muted', style: 'margin: 0 0 28px; max-width:68ch;' },
+    'SYNQ is an autonomous multi-agent research engine: a natural-language question is classified, planned, and dispatched to specialized retrieval agents running concurrently. Their findings are fused into content-derived evidence clusters, reasoned over, verified claim-by-claim, reflected on for gaps, and assembled into a cited report — every stage timed and traced. When no live LLM is configured (or a live call fails), reasoning falls back to a deterministic template derived from the same real evidence — always labeled as such, never presented as model output.'));
+
+  const flowCard = el('div', { class: 'card' });
+  flowCard.appendChild(el('div', { class: 'section-head' }, el('h2', { class: 'section-title' }, 'Request Lifecycle')));
+  const stepper = el('div', { class: 'arch-stepper' });
+  ARCHITECTURE_STAGES.forEach((s, i) => {
+    stepper.appendChild(el('div', { class: 'arch-step' }, [
+      el('div', { class: 'arch-step-icon' }, icon(s.icon, 18)),
+      el('div', { class: 'arch-step-body' }, [el('div', { class: 'arch-step-name' }, s.name), el('div', { class: 'arch-step-desc' }, s.desc)]),
+    ]));
+  });
+  flowCard.appendChild(stepper);
+  page.appendChild(flowCard);
+
+  const techCard = el('div', { class: 'card', style: 'margin-top: var(--sp-4);' });
+  techCard.appendChild(el('div', { class: 'section-head' }, el('h2', { class: 'section-title' }, 'Technology')));
+  const chipRow = el('div', { class: 'tech-chip-row' });
+  TECH_STACK.forEach(t => chipRow.appendChild(el('div', { class: 'tech-chip' }, [el('div', { class: 'tech-chip-name' }, t.name), el('div', { class: 'tech-chip-note' }, t.note)])));
+  techCard.appendChild(chipRow);
+  page.appendChild(techCard);
 }
 
 /* =====================================================================

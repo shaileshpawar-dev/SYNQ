@@ -108,6 +108,30 @@ def test_get_returns_none_for_unknown_run(tmp_path):
     assert store.get("nonexistent") is None
 
 
+def test_delete_removes_only_the_target_run(tmp_path):
+    store = JobStore(db_path=str(tmp_path / "jobs.db"))
+    store.create("run1", "q1", "u")
+    store.create("run2", "q2", "u")
+
+    assert store.delete("run1") is True
+    assert store.get("run1") is None
+    assert store.get("run2") is not None  # unrelated run untouched
+
+
+def test_delete_returns_false_for_unknown_run(tmp_path):
+    store = JobStore(db_path=str(tmp_path / "jobs.db"))
+    store.create("run1", "q", "u")
+    assert store.delete("nonexistent") is False
+    assert store.get("run1") is not None  # a bad id must not touch anything else
+
+
+def test_delete_is_safe_to_call_twice(tmp_path):
+    store = JobStore(db_path=str(tmp_path / "jobs.db"))
+    store.create("run1", "q", "u")
+    assert store.delete("run1") is True
+    assert store.delete("run1") is False  # already gone — not an error, just nothing to delete
+
+
 def test_list_recent_orders_newest_first_and_respects_limit(tmp_path):
     store = JobStore(db_path=str(tmp_path / "jobs.db"))
     for i in range(5):

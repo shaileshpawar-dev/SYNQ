@@ -123,6 +123,15 @@ class JobStore:
                 return None
             return self._row_to_job(row)
 
+    def delete(self, run_id: str) -> bool:
+        """Removes exactly one run by id. Returns whether a row was
+        actually deleted, so the API layer can 404 on an unknown id
+        rather than silently succeeding."""
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            cur = conn.execute("DELETE FROM jobs WHERE run_id = ?", (run_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
     def list_recent(self, limit: int = 20) -> list[ResearchJob]:
         with closing(sqlite3.connect(self._db_path)) as conn:
             conn.row_factory = sqlite3.Row

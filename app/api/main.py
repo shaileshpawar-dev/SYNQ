@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -232,6 +232,19 @@ def get_research_metrics(run_id: str) -> dict:
             "reasoning_strategy": r["reasoning_strategy"],
             "memories_retrieved_count": len(r["memories_retrieved"]),
             "semantic_memories_consolidated": r["semantic_memories_consolidated"]}
+
+
+@app.delete("/research/{run_id}", status_code=204)
+def delete_research(run_id: str) -> Response:
+    """Permanently removes one research run (and its trace, if any) —
+    the frontend's history delete feature. Validates the id exists
+    first (404, not a silent no-op) and touches only that run's own
+    rows; every other run, and the job/trace stores themselves, are
+    unaffected."""
+    if not get_job_store().delete(run_id):
+        raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
+    get_trace_store().delete(run_id)
+    return Response(status_code=204)
 
 
 @app.get("/research/{run_id}/trace")

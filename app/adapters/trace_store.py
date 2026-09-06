@@ -127,6 +127,14 @@ class TraceStore:
             d["tool_calls"] = json.loads(d["tool_calls"])
             return d
 
+    def delete(self, run_id: str) -> None:
+        """Best-effort removal of one run's trace — a queued/failed run
+        may never have had one recorded, so this doesn't report whether
+        a row existed (JobStore.delete is the source of truth for that)."""
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            conn.execute("DELETE FROM traces WHERE run_id = ?", (run_id,))
+            conn.commit()
+
     def list_recent(self, limit: int = 20) -> list[dict]:
         with closing(sqlite3.connect(self._db_path)) as conn:
             conn.row_factory = sqlite3.Row
