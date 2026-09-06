@@ -9,13 +9,26 @@ deliberately preserved). Pulls exclusively from the already-real API
 endpoints (/runs, /research/{run_id}, .../trace, /stats) — it renders
 exactly the data those return, nothing fabricated for visual effect.
 
-This is the second visual/IA pass on the dashboard (the first shipped
-a functional but visually modest redesign). Every section below maps
-to a field the API already returns (see app/api/main.py:_build_result
-and the /stats endpoint):
+This is the third visual/IA pass on the dashboard — a product-level
+redesign (the first shipped a functional-but-modest IA restructuring,
+the second a premium visual system that was still too table/diagram-
+heavy to read as a product). This pass keeps that visual system
+(deep navy/indigo/cyan, glass surfaces, the design-token CSS) but adds
+an inline SVG icon system (feather-style, built via DOM calls only —
+never innerHTML — see icon()), a "Research Fabric" signature visual
+(orchestrator hub -> radial agent burst -> linear synthesis spine),
+an interactive click-to-inspect Agent Network page, substantial
+research-history cards, and editorial report/evidence treatments.
+Every section below still maps to a field the API already returns
+(see app/api/main.py:_build_result and the /stats endpoint):
 
   - The orchestration diagram is built from plan.subtasks[].depends_on
-    — real dependency edges, not a hardcoded pipeline shape.
+    — real dependency edges, not a hardcoded pipeline shape. Layer 0
+    of that topological layering is rendered as agents radiating from
+    an orchestrator hub; layers 1+ (fusion/reasoning/verification/
+    reflection) as a linear pipeline spine — still fully data-driven,
+    just laid out to read as one coherent "research fabric" rather
+    than uniform stacked boxes.
   - Per-agent status during an in-progress run is only ever shown as
     "running" while the coarse `run_agents` node is active (that's the
     real granularity BaseAgent.run()/asyncio.gather expose — agents
@@ -149,7 +162,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
     background: linear-gradient(135deg, var(--accent), var(--accent-2));
     display: flex; align-items: center; justify-content: center;
-    font-weight: 800; font-size: 0.95rem; color: #050813;
+    color: #050813;
     box-shadow: 0 4px 18px rgba(var(--accent-rgb), 0.35);
   }
   .brand-name { font-weight: 800; font-size: 1.15rem; letter-spacing: -0.01em; }
@@ -168,7 +181,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     background: linear-gradient(90deg, var(--accent-soft), transparent);
     border-left: 2px solid var(--accent); color: var(--text); padding-left: 10px;
   }
-  .nav-item .glyph { width: 17px; text-align: center; opacity: 0.9; font-size: 0.95rem; }
+  .nav-item .glyph { width: 17px; display: inline-flex; align-items: center; justify-content: center; opacity: 0.9; }
 
   .sidebar-divider { height: 1px; background: var(--border-soft); margin: var(--sp-4) var(--sp-4); }
 
@@ -195,6 +208,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .sys-status-row { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--text-dim); margin-bottom: var(--sp-2); }
   .about-link { background: none; border: none; color: var(--text-faint); font-size: 0.76rem; cursor: pointer; padding: 0; }
   .about-link:hover { color: var(--text-dim); }
+
+  /* ---------------------------------------------------------------
+     Icon system — inline SVG (feather-style), never raster/webfont
+  --------------------------------------------------------------- */
+  .icon { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 
   /* ---------------------------------------------------------------
      Status dot / pill primitives
@@ -280,7 +298,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   /* ---------------------------------------------------------------
      Command Center — hero + composer
   --------------------------------------------------------------- */
-  .hero { padding: var(--sp-8) 0 var(--sp-6); text-align: center; }
+  .hero { padding: var(--sp-8) 0 var(--sp-6); text-align: center; position: relative; }
+  .hero::before {
+    content: ''; position: absolute; top: -60px; left: 50%; transform: translateX(-50%);
+    width: 560px; height: 420px; max-width: 100vw;
+    background: radial-gradient(ellipse at center, rgba(var(--accent-rgb),0.14), transparent 65%);
+    pointer-events: none; z-index: -1;
+  }
   .hero h1 {
     font-size: clamp(1.9rem, 3.4vw, 2.75rem); line-height: 1.15; margin-bottom: var(--sp-4);
     background: linear-gradient(135deg, #ffffff 35%, #c3cdff 75%, var(--accent-2));
@@ -365,7 +389,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
      Orchestration diagram (SVG, data-driven)
   --------------------------------------------------------------- */
   .orchestration-wrap { overflow-x: auto; padding-bottom: var(--sp-2); }
-  .orchestration-svg { display: block; margin: 0 auto; min-width: 560px; }
   .orch-node rect {
     fill: var(--surface-2); stroke: var(--border); stroke-width: 1.25; rx: 10;
   }
@@ -406,10 +429,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .agent-card .stats { display: flex; gap: var(--sp-4); font-size: 0.76rem; color: var(--text-dim); }
   .agent-card .stats b { color: var(--text); font-family: var(--mono); font-weight: 650; }
   .agent-card .err-msg { margin-top: var(--sp-2); font-size: 0.74rem; color: var(--err); }
-  .agent-card .tool-tag {
-    display: inline-block; margin-top: var(--sp-2); font-family: var(--mono); font-size: 0.68rem;
-    color: var(--accent-2); background: var(--accent-2-soft); padding: 2px 8px; border-radius: 6px;
-  }
 
   .status-line { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 650; }
   .status-line.completed { color: var(--ok); } .status-line.failed { color: var(--err); }
@@ -431,7 +450,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .inference-strip.real { background: var(--ok-soft); border-color: var(--ok-border); }
   .inference-strip.fallback { background: var(--warn-soft); border-color: var(--warn-border); }
-  .inference-icon { font-size: 1.1rem; }
+  .inference-icon { display: inline-flex; }
+  .inference-strip.real .inference-icon { color: var(--ok); }
+  .inference-strip.fallback .inference-icon { color: var(--warn); }
   .inference-strip .label { font-weight: 700; font-size: 0.88rem; }
   .inference-strip .sub { color: var(--text-dim); font-size: 0.78rem; margin-top: 1px; }
 
@@ -483,7 +504,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .evidence-cluster-head:hover { border-color: var(--border-strong); }
   .evidence-cluster-head .name { font-weight: 650; font-size: 0.86rem; }
   .evidence-cluster-head .count { color: var(--text-faint); font-size: 0.75rem; }
-  .evidence-items { padding: var(--sp-2) 0 0; }
+  .evidence-items { padding: var(--sp-2) 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--sp-2); }
+  .evidence-cluster-head .cluster-right { display: flex; align-items: center; gap: 8px; }
+  .evidence-cluster-head .icon { color: var(--text-faint); transition: transform 0.15s ease; }
+  .evidence-cluster-head.open .icon { transform: rotate(180deg); }
+  .evidence-confidence-bar { height: 3px; background: var(--surface-2); border-radius: 2px; margin-top: var(--sp-2); overflow: hidden; }
+  .evidence-confidence-bar > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
   .evidence-card {
     border: 1px solid var(--border-soft); border-radius: var(--radius); background: var(--surface);
     padding: var(--sp-3) var(--sp-4); margin-top: var(--sp-2); cursor: pointer; transition: border-color 0.15s ease;
@@ -505,7 +531,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
      Verification
   --------------------------------------------------------------- */
   .verification-hero { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) 0; }
-  .verification-hero .icon { font-size: 1.8rem; }
+  .verification-hero-icon {
+    width: 48px; height: 48px; border-radius: 14px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .verification-hero-icon.ok { background: var(--ok-soft); color: var(--ok); }
+  .verification-hero-icon.warn { background: var(--warn-soft); color: var(--warn); }
   .verification-hero .headline { font-size: 1.05rem; font-weight: 700; }
   .verification-hero .sub { color: var(--text-dim); font-size: 0.82rem; margin-top: 2px; }
   .flagged-claim {
@@ -534,23 +565,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   table.raw-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
 
   /* ---------------------------------------------------------------
-     Runs history grid (Research Runs tab)
-  --------------------------------------------------------------- */
-  .runs-table-wrap { overflow-x: auto; }
-  .runs-grid { display: flex; flex-direction: column; gap: var(--sp-2); }
-  .run-list-row {
-    display: grid; grid-template-columns: 1fr auto auto auto; gap: var(--sp-4); align-items: center;
-    padding: var(--sp-3) var(--sp-4); border-radius: var(--radius); border: 1px solid var(--border-soft);
-    background: var(--surface-1); cursor: pointer; transition: border-color 0.15s ease;
-  }
-  .run-list-row:hover { border-color: var(--border-strong); }
-  .run-list-row .q { font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .run-list-row .rid { font-family: var(--mono); font-size: 0.74rem; color: var(--text-faint); }
-  @media (max-width: 720px) {
-    .run-list-row { grid-template-columns: 1fr; gap: 6px; }
-  }
-
-  /* ---------------------------------------------------------------
      Skeletons / empty / offline
   --------------------------------------------------------------- */
   .skeleton { background: linear-gradient(90deg, var(--surface-1) 25%, var(--surface-2) 37%, var(--surface-1) 63%); background-size: 400% 100%; animation: shimmer 1.5s ease infinite; border-radius: var(--radius); }
@@ -562,8 +576,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     border-bottom: 1px solid var(--err-border); color: var(--err); padding: 8px var(--sp-5); font-size: 0.82rem; text-align: center;
   }
   .api-down-banner.show { display: block; }
-
-  .empty-note { padding: var(--sp-4) var(--sp-2); color: var(--text-faint); font-size: 0.8rem; text-align: center; }
 
   .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
@@ -583,7 +595,132 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .modal-box p { color: var(--text-dim); font-size: 0.86rem; line-height: 1.6; margin: 0 0 var(--sp-3); }
   .modal-close { margin-top: var(--sp-4); padding: 8px 16px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-2); cursor: pointer; }
 
+  /* ---------------------------------------------------------------
+     Research Fabric — signature orchestration visual (hub + radial
+     agent burst + linear synthesis spine), driven by real depends_on
+  --------------------------------------------------------------- */
+  .fabric-svg { display: block; margin: 0 auto; min-width: 620px; }
+  .fabric-hub circle { stroke: var(--accent-border); stroke-width: 1.5; }
+  .fabric-hub { color: #eef1fb; }
+  .fabric-hub-label {
+    fill: var(--text-faint); font-size: 8px; font-weight: 650; text-anchor: middle;
+    font-family: var(--font); text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  .fabric-edge { stroke: var(--border-strong); stroke-width: 1.4; fill: none; opacity: 0.55; }
+  .fabric-edge.active { stroke: var(--accent-2); stroke-dasharray: 5 4; animation: dashflow 0.9s linear infinite; opacity: 1; }
+  .fabric-agent circle { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.5; }
+  .fabric-agent.done circle { stroke: var(--ok-border); fill: rgba(52,211,153,0.08); }
+  .fabric-agent.current circle { stroke: var(--accent); fill: var(--accent-soft); }
+  .fabric-agent.failed circle { stroke: var(--err-border); fill: rgba(251,113,133,0.1); }
+  .fabric-agent { color: var(--text-dim); }
+  .fabric-agent.done, .fabric-agent.current { color: var(--text); }
+  .fabric-agent-name { fill: var(--text); font-size: 10.5px; font-weight: 650; text-anchor: middle; font-family: var(--font); }
+  .fabric-agent-meta { fill: var(--text-faint); font-size: 9px; text-anchor: middle; font-family: var(--mono); }
+  .orch-node .icon { color: var(--text-faint); }
+  .orch-node.done .icon { color: var(--ok); }
+  .orch-node.current .icon { color: var(--accent); }
+  .orch-node.failed .icon { color: var(--err); }
+
+  /* ---------------------------------------------------------------
+     Agent Network page — interactive architecture explorer
+  --------------------------------------------------------------- */
+  .agent-network-layout { display: grid; grid-template-columns: 1fr 320px; gap: var(--sp-4); align-items: start; }
+  .const-node { cursor: pointer; }
+  .const-node:focus-visible circle { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .const-node.selected circle { stroke-width: 2.5; filter: drop-shadow(0 0 10px rgba(var(--accent-rgb),0.45)); }
+  .const-node .icon { color: var(--text-dim); }
+  .const-node.completed .icon, .const-node.selected .icon { color: var(--text); }
+  .const-node.failed .icon { color: var(--err); }
+  .const-node-label { fill: var(--text); font-size: 10px; font-weight: 650; text-anchor: middle; font-family: var(--font); }
+  .const-hub .icon { color: #eef1fb; }
+  .agent-detail-panel { min-height: 280px; display: flex; flex-direction: column; }
+  .agent-detail-empty {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; gap: 12px; color: var(--text-faint); padding: var(--sp-5);
+  }
+  .agent-detail-empty .icon { color: var(--text-faint); }
+  .agent-detail-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: var(--sp-4); }
+  .agent-detail-icon {
+    width: 40px; height: 40px; border-radius: 10px; background: var(--surface-2);
+    display: flex; align-items: center; justify-content: center; color: var(--accent-2); flex-shrink: 0;
+  }
+  .agent-detail-name { font-weight: 700; font-size: 1rem; }
+  .agent-detail-role { color: var(--text-dim); font-size: 0.82rem; margin-top: 2px; }
+  .agent-detail-stats { display: grid; grid-template-columns: auto 1fr; gap: 9px 14px; font-size: 0.85rem; margin: 0; }
+  .agent-detail-stats dt { color: var(--text-faint); }
+  .agent-detail-stats dd { margin: 0; color: var(--text); }
+  @media (max-width: 860px) { .agent-network-layout { grid-template-columns: 1fr; } }
+
+  /* ---------------------------------------------------------------
+     Research Runs — history cards (replaces thin table rows)
+  --------------------------------------------------------------- */
+  .runs-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--sp-4); }
+  .runs-card-grid.solo { grid-template-columns: 1fr; max-width: 640px; }
+  .run-card {
+    background: linear-gradient(180deg, var(--surface-1), var(--surface));
+    border: 1px solid var(--border-soft); border-radius: var(--radius-lg); padding: var(--sp-5);
+    cursor: pointer; transition: border-color 0.15s ease, transform 0.15s ease;
+    display: flex; flex-direction: column; gap: var(--sp-3);
+  }
+  .run-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+  .runs-card-grid.solo .run-card { padding: var(--sp-7); }
+  .run-card-top { display: flex; align-items: center; justify-content: space-between; }
+  .run-card-q {
+    font-size: 0.95rem; font-weight: 650; line-height: 1.4;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .runs-card-grid.solo .run-card-q { font-size: 1.25rem; -webkit-line-clamp: 3; }
+  .run-card-stats { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+  .run-card-cta { margin-top: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--accent-2); font-size: 0.82rem; font-weight: 650; }
+
+  /* Reusable small stat chip — used in run cards, run header, report */
+  .run-stat-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+    background: var(--surface-2); border: 1px solid var(--border-soft); font-size: 0.74rem; color: var(--text-dim);
+  }
+  .run-stat-chip .icon { color: var(--accent-2); }
+  .run-stat-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+  .run-header-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: var(--sp-4); }
+
+  /* ---------------------------------------------------------------
+     Empty states — every empty area communicates something
+  --------------------------------------------------------------- */
+  .empty-state { text-align: center; padding: var(--sp-8) var(--sp-6); }
+  .empty-state-icon {
+    width: 56px; height: 56px; border-radius: 16px; background: var(--accent-soft); color: var(--accent-2);
+    display: flex; align-items: center; justify-content: center; margin: 0 auto var(--sp-4);
+  }
+
+  /* ---------------------------------------------------------------
+     Report — editorial pull-quote + KPI-icon cards
+  --------------------------------------------------------------- */
+  .report-callout {
+    margin: 0 0 var(--sp-4); padding: var(--sp-4) var(--sp-5); border-radius: var(--radius);
+    background: linear-gradient(135deg, var(--accent-soft), transparent);
+    border: 1px solid var(--accent-border); border-left: 3px solid var(--accent);
+    font-size: 1rem; line-height: 1.6; color: var(--text);
+  }
+  .report-callout strong { color: var(--accent-2); }
+  .kpi-card-icon {
+    width: 26px; height: 26px; border-radius: 7px; background: var(--surface-2); color: var(--accent-2);
+    display: flex; align-items: center; justify-content: center; margin-bottom: var(--sp-2);
+  }
+  .step-icon {
+    width: 28px; height: 28px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-2);
+    display: flex; align-items: center; justify-content: center; margin-bottom: 8px;
+  }
+  .name-with-icon { display: inline-flex; align-items: center; gap: 7px; }
+  .name-with-icon .icon { color: var(--text-dim); }
+
+  /* ---------------------------------------------------------------
+     Page-switch motion — deliberately NOT applied on poll refresh
+  --------------------------------------------------------------- */
+  .page-enter { animation: pageIn 0.32s ease both; }
+  @keyframes pageIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
   @media (max-width: 640px) {
+    .runs-card-grid { grid-template-columns: 1fr; }
+    .run-header-top { flex-direction: column; align-items: flex-start; }
     .page { padding: var(--sp-5) var(--sp-4) 64px; }
     .agent-grid { grid-template-columns: 1fr; }
     .run-kpis { gap: var(--sp-4); }
@@ -610,7 +747,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   <aside class="sidebar" id="sidebar" aria-label="Navigation">
     <div class="brand-block">
       <div class="brand-lockup">
-        <div class="brand-glyph">SQ</div>
+        <div class="brand-glyph" role="img" aria-label="SYNQ">
+          <svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
+        </div>
         <div>
           <div class="brand-name">SYNQ</div>
           <div class="brand-sub">Autonomous Research</div>
@@ -619,10 +758,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
 
     <nav class="primary-nav" aria-label="Sections">
-      <button class="nav-item active" data-tab="command"><span class="glyph">◆</span> Command Center</button>
-      <button class="nav-item" data-tab="runs"><span class="glyph">▤</span> Research Runs</button>
-      <button class="nav-item" data-tab="agents"><span class="glyph">◈</span> Agents</button>
-      <button class="nav-item" data-tab="analytics"><span class="glyph">▲</span> Analytics</button>
+      <button class="nav-item active" data-tab="command"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polygon points="16.2,7.8 14.1,14.1 7.8,16.2 9.9,9.9"></polygon></svg></span> Command Center</button>
+      <button class="nav-item" data-tab="runs"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12,7 12,12 15.5,14"></polyline></svg></span> Research Runs</button>
+      <button class="nav-item" data-tab="agents"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="2.6"></circle><circle cx="6" cy="12" r="2.6"></circle><circle cx="18" cy="19" r="2.6"></circle><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"></line><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"></line></svg></span> Agents</button>
+      <button class="nav-item" data-tab="analytics"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="20" x2="6" y2="14"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="18" y1="20" x2="18" y2="10"></line></svg></span> Analytics</button>
     </nav>
 
     <div class="sidebar-divider"></div>
@@ -643,14 +782,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   <div class="main-col">
     <header class="topbar">
-      <button class="icon-btn menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">☰</button>
+      <button class="icon-btn menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg></button>
       <span class="topbar-title" id="topbar-title">Command Center</span>
       <div class="topbar-spacer"></div>
       <span class="pill" id="health-pill" aria-live="polite">
         <span class="dot ok" id="health-dot"></span>
         <span id="health-text">Checking backend…</span>
       </span>
-      <button class="btn-cta" id="new-research-btn" aria-label="Start new research"><span aria-hidden="true">+</span><span class="cta-label">&nbsp;New Research</span></button>
+      <button class="btn-cta" id="new-research-btn" aria-label="Start new research"><svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg><span class="cta-label">&nbsp;New Research</span></button>
     </header>
 
     <main class="content" id="main-content" tabindex="-1">
@@ -680,6 +819,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 const state = {
   tab: 'command',
   selectedRunId: null,
+  selectedAgentKey: null,
   runs: [],
   pollHandle: null,
   apiHealthy: true,
@@ -726,6 +866,53 @@ function svgEl(tag, attrs, children) {
   return node;
 }
 
+/* =====================================================================
+   Icon system — inline SVG built purely via svgEl/appendChild (never
+   innerHTML), so the sole vetted innerHTML assignment in this file
+   (renderMarkdown's output, see reportCard) remains the only one.
+   Feather-style: 24x24 grid, stroke=currentColor, round caps/joins —
+   color comes from whatever CSS `color` the icon is placed inside.
+===================================================================== */
+function icon(name, size) {
+  size = size || 16;
+  const svg = svgEl('svg', {
+    class: 'icon', width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+    stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round',
+    'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
+  });
+  const L = (x1, y1, x2, y2) => svgEl('line', { x1, y1, x2, y2 });
+  const C = (cx, cy, r) => svgEl('circle', { cx, cy, r });
+  const R = (x, y, w, h, rx) => svgEl('rect', { x, y, width: w, height: h, rx: rx || 0 });
+  const PL = (pts) => svgEl('polyline', { points: pts });
+  const PG = (pts) => svgEl('polygon', { points: pts });
+  const P = (d) => svgEl('path', { d });
+  const SHAPES = {
+    cpu: () => [R(4, 4, 16, 16, 2), R(9, 9, 6, 6), L(9, 1, 9, 4), L(15, 1, 15, 4), L(9, 20, 9, 23), L(15, 20, 15, 23), L(20, 9, 23, 9), L(20, 14, 23, 14), L(1, 9, 4, 9), L(1, 14, 4, 14)],
+    compass: () => [C(12, 12, 9), PG('16.2,7.8 14.1,14.1 7.8,16.2 9.9,9.9')],
+    clock: () => [C(12, 12, 9), PL('12,7 12,12 15.5,14')],
+    'bar-chart': () => [L(6, 20, 6, 14), L(12, 20, 12, 4), L(18, 20, 18, 10)],
+    'share-2': () => [C(18, 5, 2.6), C(6, 12, 2.6), C(18, 19, 2.6), L(8.6, 13.5, 15.4, 17.5), L(15.4, 6.5, 8.6, 10.5)],
+    search: () => [C(11, 11, 7), L(21, 21, 16.2, 16.2)],
+    'book-open': () => [P('M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z'), P('M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z')],
+    'git-branch': () => [L(6, 3, 6, 15), C(18, 6, 2.5), C(6, 18, 2.5), P('M18 8.5a8 8 0 0 1-8 8')],
+    'file-text': () => [P('M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'), PL('14,2 14,8 20,8'), L(8, 13, 16, 13), L(8, 17, 13, 17)],
+    globe: () => [C(12, 12, 9), L(3, 12, 21, 12), P('M12 3a13.5 13.5 0 0 1 0 18'), P('M12 3a13.5 13.5 0 0 0 0 18')],
+    percent: () => [L(19, 5, 5, 19), C(6.5, 6.5, 2.3), C(17.5, 17.5, 2.3)],
+    layers: () => [PG('12,3 20,8 12,13 4,8'), PL('4,13 12,18 20,13'), PL('4,17.5 12,22 20,17.5')],
+    activity: () => [PL('2,13 7,13 9.5,6 14,20 16.5,13 22,13')],
+    shield: () => [P('M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6z'), PL('8.5,12 11,14.5 15.5,9.5')],
+    'refresh-cw': () => [PL('22,4 22,9 17,9'), PL('2,19 2,14 7,14'), P('M4 9a8 8 0 0 1 13.5-4.5L22 9'), P('M20 14a8 8 0 0 1-13.5 4.5L2 14')],
+    plus: () => [L(12, 5, 12, 19), L(5, 12, 19, 12)],
+    'check-circle': () => [P('M21 11.1V12a9 9 0 1 1-5.3-8.2'), PL('21,4 12,13.5 9,10.5')],
+    'alert-triangle': () => [P('M10.3 3.9 1.9 18a2 2 0 0 0 1.7 3h16.9a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'), L(12, 9, 12, 13), L(12, 17, 12, 17.01)],
+    'chevron-down': () => [PL('6,9 12,15 18,9')],
+    'arrow-right': () => [L(5, 12, 19, 12), PL('12,5 19,12 12,19')],
+    grid: () => [R(3, 3, 7, 7, 1), R(14, 3, 7, 7, 1), R(14, 14, 7, 7, 1), R(3, 14, 7, 7, 1)],
+  };
+  (SHAPES[name] || SHAPES.grid)().forEach((node) => svg.appendChild(node));
+  return svg;
+}
+
 async function apiGet(path) {
   try {
     const res = await fetch(path);
@@ -747,24 +934,24 @@ function setApiHealthy(ok) {
    Domain metadata (real architecture facts, not runtime fabrication)
 ===================================================================== */
 const AGENT_META = {
-  research_agent: { name: 'Research Agent', role: 'Curated research corpus — hybrid BM25 + vector search, reranked', tool: 'vector_search' },
-  knowledge_agent: { name: 'Knowledge Agent', role: 'Internal documentation & benchmark notes', tool: 'documentation_search' },
-  github_agent: { name: 'GitHub Agent', role: 'Live api.github.com repository search', tool: 'github_search' },
-  graphrag_agent: { name: 'GraphRAG Agent', role: 'Multi-hop knowledge graph traversal', tool: 'graph_search' },
-  arxiv_agent: { name: 'ArXiv Agent', role: 'Live export.arxiv.org paper search', tool: 'arxiv_search' },
-  websearch_agent: { name: 'Web Research Agent', role: "Claude's server-side live web search", tool: 'web_search' },
-  math_agent: { name: 'Benchmark Math Agent', role: 'Quantitative estimates via the calculator tool', tool: 'calculator' },
+  research_agent: { name: 'Research Agent', role: 'Curated research corpus — hybrid BM25 + vector search, reranked', tool: 'vector_search', icon: 'search' },
+  knowledge_agent: { name: 'Knowledge Agent', role: 'Internal documentation & benchmark notes', tool: 'documentation_search', icon: 'book-open' },
+  github_agent: { name: 'GitHub Agent', role: 'Live api.github.com repository search', tool: 'github_search', icon: 'git-branch' },
+  graphrag_agent: { name: 'GraphRAG Agent', role: 'Multi-hop knowledge graph traversal', tool: 'graph_search', icon: 'share-2' },
+  arxiv_agent: { name: 'ArXiv Agent', role: 'Live export.arxiv.org paper search', tool: 'arxiv_search', icon: 'file-text' },
+  websearch_agent: { name: 'Web Research Agent', role: "Claude's server-side live web search", tool: 'web_search', icon: 'globe' },
+  math_agent: { name: 'Benchmark Math Agent', role: 'Quantitative estimates via the calculator tool', tool: 'calculator', icon: 'percent' },
 };
 const SYNTHESIS_META = {
-  fusion_engine: { name: 'Evidence Fusion', stage: 'fuse' },
-  reasoning_engine: { name: 'Reasoning', stage: 'reason' },
-  verification_agent: { name: 'Verification', stage: 'verify' },
-  reflection_agent: { name: 'Reflection', stage: 'reflect' },
+  fusion_engine: { name: 'Evidence Fusion', stage: 'fuse', icon: 'layers' },
+  reasoning_engine: { name: 'Reasoning', stage: 'reason', icon: 'activity' },
+  verification_agent: { name: 'Verification', stage: 'verify', icon: 'shield' },
+  reflection_agent: { name: 'Reflection', stage: 'reflect', icon: 'refresh-cw' },
 };
 function nodeMeta(assignedAgent) {
   if (AGENT_META[assignedAgent]) return { ...AGENT_META[assignedAgent], kind: 'agent' };
-  if (SYNTHESIS_META[assignedAgent]) return { name: SYNTHESIS_META[assignedAgent].name, role: 'Pipeline stage', kind: 'synthesis', stage: SYNTHESIS_META[assignedAgent].stage };
-  return { name: assignedAgent, role: 'Task', kind: 'agent' };
+  if (SYNTHESIS_META[assignedAgent]) return { name: SYNTHESIS_META[assignedAgent].name, role: 'Pipeline stage', icon: SYNTHESIS_META[assignedAgent].icon, kind: 'synthesis', stage: SYNTHESIS_META[assignedAgent].stage };
+  return { name: assignedAgent, role: 'Task', icon: 'grid', kind: 'agent' };
 }
 const SOURCE_META = {
   curated_paper_corpus: { label: 'Paper', cls: 'paper' },
@@ -784,7 +971,7 @@ function describeInference(modelUsed) {
   if (isFallback) {
     const failure = raw.match(/\(llm call to ([^)]+) failed\)/);
     return {
-      isFallback: true, icon: '◐', label: 'Deterministic Fallback',
+      isFallback: true, label: 'Deterministic Fallback',
       sub: failure ? `A live call to ${failure[1]} was attempted and failed — this run's reasoning used the labeled offline template instead.`
                    : 'No live LLM was configured for this run — reasoning used the labeled offline template.',
     };
@@ -792,7 +979,7 @@ function describeInference(modelUsed) {
   const [provider, ...rest] = raw.split(':');
   const model = rest.join(':');
   const providerNames = { bedrock: 'AWS Bedrock', gemini: 'Google Gemini', claude: 'Anthropic Claude' };
-  return { isFallback: false, icon: '●', label: providerNames[provider] || provider || 'Live LLM', sub: model || raw };
+  return { isFallback: false, label: providerNames[provider] || provider || 'Live LLM', sub: model || raw };
 }
 
 /* =====================================================================
@@ -822,6 +1009,7 @@ function renderMarkdown(md) {
     }
     closeList();
     if (line.trim() === '') { i++; continue; }
+    if (/^\*\*Recommendation:\*\*/.test(line.trim())) { html += `<div class="report-callout">${inlineMd(line)}</div>`; i++; continue; }
     html += `<p>${inlineMd(line)}</p>`; i++;
   }
   closeList();
@@ -855,7 +1043,7 @@ async function refreshHealth() {
   const active = body.active_llm || 'unknown';
   const label = active.startsWith('stub') ? 'Fallback ready' : active.startsWith('bedrock') ? 'Bedrock configured' : 'Backend online';
   text.textContent = `${label} · ${active}`;
-  sText.textContent = 'System Operational';
+  sText.textContent = label;
 }
 
 /* =====================================================================
@@ -913,6 +1101,10 @@ function setTab(tab) {
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   qs('#topbar-title').textContent = TAB_TITLES[tab];
   ['command', 'runs', 'agents', 'analytics'].forEach(t => { qs(`#page-${t}`).style.display = t === tab ? '' : 'none'; });
+  const activeEl = qs(`#page-${tab}`);
+  activeEl.classList.remove('page-enter');
+  void activeEl.offsetWidth;
+  activeEl.classList.add('page-enter');
   if (tab === 'runs') renderRunsPage();
   if (tab === 'agents') renderAgentsPage();
   if (tab === 'analytics') renderAnalyticsPage();
@@ -949,14 +1141,15 @@ function renderComposerLanding() {
   page.innerHTML = '';
 
   page.appendChild(el('div', { class: 'hero' }, [
+    el('p', { class: 'eyebrow', style: 'text-align:center;' }, 'Autonomous Research Engine'),
     el('h1', {}, ['Research anything.', el('br'), 'SYNQ does the investigation.']),
-    el('p', {}, 'An autonomous multi-agent research engine that retrieves evidence, coordinates specialized agents, verifies claims, and produces grounded research reports.'),
+    el('p', {}, 'SYNQ autonomously plans investigations, coordinates specialized research agents, fuses evidence, verifies claims, and produces a structured research report.'),
   ]));
 
   const textarea = el('textarea', {
     id: 'query-input', maxlength: String(QUERY_MAX),
     placeholder: 'Compare the latest approaches to reducing hallucinations in RAG systems…',
-    'aria-label': 'Research question',
+    'aria-label': 'What would you like SYNQ to investigate?',
   });
   const counter = el('span', { class: 'char-count' }, `0 / ${QUERY_MAX}`);
   textarea.addEventListener('input', () => {
@@ -985,34 +1178,39 @@ function renderComposerLanding() {
   });
 
   page.appendChild(el('div', { class: 'composer' }, el('div', { class: 'composer-inner' }, [
-    el('label', { for: 'query-input' }, 'What would you like SYNQ to research?'),
+    el('label', { for: 'query-input' }, 'What would you like SYNQ to investigate?'),
     textarea,
     el('div', { class: 'composer-foot' }, [counter, submitBtn]),
     errorSlot,
   ])));
 
   page.appendChild(el('div', { class: 'capability-strip' }, [
-    capChip('7', 'Specialized Agents'),
-    capChip('✓', 'Evidence Grounded'),
-    capChip('✓', 'Claim Verification'),
-    capChip('✓', 'Autonomous Planning'),
+    capChip('share-2', '7', 'Specialized Agents'),
+    capChip('layers', null, 'Evidence Grounded'),
+    capChip('shield', null, 'Claim Verification'),
+    capChip('compass', null, 'Autonomous Planning'),
   ]));
 
   page.appendChild(el('div', { class: 'section', style: 'margin-top: 64px;' }, [
     el('p', { class: 'eyebrow', style: 'text-align:center;' }, 'How SYNQ Works'),
     el('div', { class: 'steps-grid' }, [
-      step('01', 'Plan', 'Classifies intent and adaptively selects which specialist agents to dispatch.'),
-      step('02', 'Investigate', 'Research, Knowledge, GitHub, GraphRAG, ArXiv, and Web agents run concurrently.'),
-      step('03', 'Fuse Evidence', 'Findings are clustered by real shared content — not a fixed taxonomy.'),
-      step('04', 'Reason', 'Directly, or via Tree-of-Thoughts + Debate when a recommendation is requested.'),
-      step('05', 'Verify', 'Every claim is checked against the retrieved evidence pool.'),
-      step('06', 'Report', 'A structured, cited markdown report with real evaluation metrics.'),
+      step('compass', '01', 'Plan', 'Classifies intent and adaptively selects which specialist agents to dispatch.'),
+      step('share-2', '02', 'Investigate', 'Research, Knowledge, GitHub, GraphRAG, ArXiv, and Web agents run concurrently.'),
+      step('layers', '03', 'Fuse Evidence', 'Findings are clustered by real shared content — not a fixed taxonomy.'),
+      step('activity', '04', 'Reason', 'Directly, or via Tree-of-Thoughts + Debate when a recommendation is requested.'),
+      step('shield', '05', 'Verify', 'Every claim is checked against the retrieved evidence pool.'),
+      step('file-text', '06', 'Report', 'A structured, cited markdown report with real evaluation metrics.'),
     ]),
   ]));
 }
-function capChip(n, label) { return el('div', { class: 'capability-chip' }, [el('span', { class: 'n' }, n), el('span', {}, label)]); }
-function step(num, title, desc) {
-  return el('div', { class: 'step-card' }, [el('div', { class: 'num' }, num), el('div', { class: 't' }, title), el('div', { class: 'd' }, desc)]);
+function capChip(iconName, n, label) {
+  return el('div', { class: 'capability-chip' }, [icon(iconName, 15), n ? el('span', { class: 'n' }, n) : null, el('span', {}, label)]);
+}
+function step(iconName, num, title, desc) {
+  return el('div', { class: 'step-card' }, [
+    el('div', { class: 'step-icon' }, icon(iconName, 16)),
+    el('div', { class: 'num' }, num), el('div', { class: 't' }, title), el('div', { class: 'd' }, desc),
+  ]);
 }
 
 /* =====================================================================
@@ -1059,22 +1257,24 @@ function errorBanner(msg) { return el('div', { class: 'error-banner' }, [el('div
 
 function runSummaryCard(job, r) {
   const elapsed = job.completed_at ? `${((new Date(job.completed_at) - new Date(job.created_at)) / 1000).toFixed(1)}s`
-    : `${((Date.now() - new Date(job.created_at)) / 1000).toFixed(0)}s (running)`;
+    : `${((Date.now() - new Date(job.created_at)) / 1000).toFixed(0)}s elapsed`;
   const card = el('div', { class: 'card run-header-card' });
-  card.appendChild(el('div', { class: 'flex-between', style: 'display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap;' }, [
+  card.appendChild(el('div', { class: 'run-header-top' }, [
     el('div', { class: 'run-q' }, job.query),
     el('span', { class: `badge ${badgeClassFor(job.status)}` }, job.status),
   ]));
-  card.appendChild(el('div', { class: 'run-kpis' }, [
-    runKpi('Run ID', shortId(job.run_id), true),
-    runKpi('Duration', elapsed),
-    runKpi('Confidence', r.confidence != null ? r.confidence.toFixed(2) : '—'),
-    runKpi('Evidence', r.evidence ? String(r.evidence.length) : '—'),
-  ]));
+  const chips = el('div', { class: 'run-stat-row' });
+  chips.appendChild(statChip('clock', elapsed));
+  chips.appendChild(statChip('grid', `Run ${shortId(job.run_id)}`));
+  if (r.confidence != null) chips.appendChild(statChip('activity', `${r.confidence.toFixed(2)} confidence`));
+  if (r.evidence) chips.appendChild(statChip('layers', `${r.evidence.length} evidence`));
+  if (r.verification) chips.appendChild(statChip(r.verification.all_claims_supported ? 'check-circle' : 'alert-triangle',
+    r.verification.all_claims_supported ? 'Verified' : `${(r.verification.unsupported_claims || []).length} flagged`));
+  card.appendChild(chips);
   if (job.status === 'completed' && r.reasoning_model_used) {
     const inf = describeInference(r.reasoning_model_used);
     card.appendChild(el('div', { class: `inference-strip ${inf.isFallback ? 'fallback' : 'real'}` }, [
-      el('span', { class: 'inference-icon' }, inf.icon),
+      el('span', { class: 'inference-icon' }, icon(inf.isFallback ? 'refresh-cw' : 'check-circle', 18)),
       el('div', {}, [el('div', { class: 'label' }, inf.label), el('div', { class: 'sub' }, inf.sub)]),
     ]));
   }
@@ -1082,6 +1282,9 @@ function runSummaryCard(job, r) {
 }
 function runKpi(label, value, mono) {
   return el('div', { class: 'run-kpi' }, [el('div', { class: 'k' }, label), el('div', { class: 'v' + (mono ? ' mono' : '') }, value)]);
+}
+function statChip(iconName, text) {
+  return el('span', { class: 'run-stat-chip' }, [icon(iconName, 14), el('span', {}, text)]);
 }
 
 /* =====================================================================
@@ -1105,24 +1308,22 @@ function computeLayers(subtasks) {
   return { layers, layerOf };
 }
 
-function orchestrationDiagram(plan, r, job) {
+function truncate(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+/* =====================================================================
+   Research Fabric — the signature orchestration visual. A central
+   orchestrator hub fans out to the specialist agents actually
+   dispatched for this run (layer 0 of the real depends_on graph),
+   which flow into the linear synthesis pipeline (fuse -> reason ->
+   verify -> reflect, layers 1+) — all positions derived from
+   computeLayers' generic topological layering over the plan's real
+   depends_on edges, never a hardcoded pipeline shape.
+===================================================================== */
+function researchFabricDiagram(plan, r, job) {
   const { layers } = computeLayers(plan.subtasks);
   const timings = r.node_timings_ms || {};
   const agentCallByName = Object.fromEntries((r.agent_calls || []).map(a => [a.agent, a]));
   const currentStage = job.status === 'running' ? job.current_stage : null;
-
-  const NODE_W = 148, NODE_H = 58, H_GAP = 20, V_GAP = 46;
-  const layerWidths = layers.map(l => l.length * NODE_W + (l.length - 1) * H_GAP);
-  const canvasW = Math.max(560, ...layerWidths) + 40;
-  const canvasH = layers.length * (NODE_H + V_GAP) + 20;
-
-  const positions = {};
-  layers.forEach((layer, li) => {
-    const w = layer.length * NODE_W + (layer.length - 1) * H_GAP;
-    const startX = (canvasW - w) / 2;
-    const y = 20 + li * (NODE_H + V_GAP);
-    layer.forEach((t, i) => { positions[t.id] = { x: startX + i * (NODE_W + H_GAP), y, w: NODE_W, h: NODE_H }; });
-  });
 
   function nodeStatus(t) {
     const meta = nodeMeta(t.assigned_agent);
@@ -1138,49 +1339,116 @@ function orchestrationDiagram(plan, r, job) {
     return 'pending';
   }
 
-  const svg = svgEl('svg', { class: 'orchestration-svg', viewBox: `0 0 ${canvasW} ${canvasH}`, width: canvasW, height: canvasH, role: 'img', 'aria-label': 'Task orchestration diagram' });
+  const gatherLayer = layers[0] || [];
+  const spineLayers = layers.slice(1);
+  const hubR = 32, agentR = 28, arcR = 168;
+  const n = gatherLayer.length;
+  const spread = n > 1 ? Math.min(130, 26 * (n - 1)) : 0;
 
-  // Edges first (drawn under nodes)
-  plan.subtasks.forEach(t => {
-    t.depends_on.forEach(depId => {
-      const a = positions[depId], b = positions[t.id];
-      if (!a || !b) return;
-      const x1 = a.x + a.w / 2, y1 = a.y + a.h;
-      const x2 = b.x + b.w / 2, y2 = b.y;
-      const midY = (y1 + y2) / 2;
-      const path = `M ${x1} ${y1} L ${x1} ${midY} L ${x2} ${midY} L ${x2} ${y2}`;
-      const isActive = currentStage && (nodeStatus(t) === 'current');
-      svg.appendChild(svgEl('path', { class: 'orch-edge' + (isActive ? ' active' : ''), d: path }));
-    });
+  const SPINE_W = 176, SPINE_H = 56, SPINE_HGAP = 18, SPINE_VGAP = 38;
+  const spineRowWidth = Math.max(0, ...spineLayers.map(l => l.length * SPINE_W + (l.length - 1) * SPINE_HGAP));
+  const agentRowHalfWidth = n ? arcR * Math.sin((spread / 2) * Math.PI / 180) + agentR + 30 : 0;
+
+  const W = Math.max(620, agentRowHalfWidth * 2, spineRowWidth + 60);
+  const cx = W / 2, hubY = 36;
+  const agentRowY = hubY + hubR + 92;
+
+  const agentPositions = gatherLayer.map((t, i) => {
+    const frac = n > 1 ? (i / (n - 1)) - 0.5 : 0;
+    const rad = (frac * spread * Math.PI) / 180;
+    return { id: t.id, t, x: cx + arcR * Math.sin(rad), y: agentRowY + 18 * (1 - Math.cos(rad)) };
   });
 
-  // Nodes
-  plan.subtasks.forEach(t => {
-    const pos = positions[t.id]; if (!pos) return;
-    const meta = nodeMeta(t.assigned_agent);
-    const stat = nodeStatus(t);
-    const call = agentCallByName[t.assigned_agent];
-    const g = svgEl('g', { class: `orch-node ${stat === 'done' ? 'done' : stat === 'current' ? 'current' : stat === 'failed' ? 'failed' : ''}`, transform: `translate(${pos.x},${pos.y})` });
-    g.appendChild(svgEl('rect', { width: pos.w, height: pos.h, rx: 10 }));
-    const dotColor = stat === 'done' ? 'var(--ok)' : stat === 'current' ? 'var(--accent)' : stat === 'failed' ? 'var(--err)' : 'var(--text-faint)';
-    const dot = svgEl('circle', { cx: 12, cy: 14, r: 4, fill: dotColor });
-    if (stat === 'current') dot.appendChild(svgEl('animate', { attributeName: 'opacity', values: '1;0.35;1', dur: '1.4s', repeatCount: 'indefinite' }));
-    g.appendChild(dot);
-    g.appendChild(svgEl('text', { class: 'n-name', x: 22, y: 18 }, [document.createTextNode(truncate(meta.name, 16))]));
-    const metaText = stat === 'done' && call ? fmtMs(call.latency_ms) : stat === 'done' && timings[meta.stage] != null ? fmtMs(timings[meta.stage]) : stat === 'current' ? 'running…' : stat === 'failed' ? 'failed' : 'pending';
-    g.appendChild(svgEl('text', { class: 'n-meta', x: 22, y: 34 }, [document.createTextNode(metaText)]));
+  const spineStartY = agentRowY + agentR + 56;
+  const spinePositions = {};
+  spineLayers.forEach((layer, li) => {
+    const w = layer.length * SPINE_W + (layer.length - 1) * SPINE_HGAP;
+    const startX = cx - w / 2;
+    const y = spineStartY + li * (SPINE_H + SPINE_VGAP);
+    layer.forEach((t, i) => { spinePositions[t.id] = { x: startX + i * (SPINE_W + SPINE_HGAP), y, w: SPINE_W, h: SPINE_H }; });
+  });
+  const totalH = (spineLayers.length ? spineStartY + spineLayers.length * (SPINE_H + SPINE_VGAP) - SPINE_VGAP : agentRowY + agentR + 20) + 24;
+
+  const svg = svgEl('svg', { class: 'fabric-svg', viewBox: `0 0 ${W} ${totalH}`, width: W, height: totalH, role: 'img', 'aria-label': 'Research orchestration diagram' });
+  svg.appendChild(svgEl('defs', {}, svgEl('radialGradient', { id: 'fabricHub' }, [
+    svgEl('stop', { offset: '0%', 'stop-color': 'var(--accent)' }),
+    svgEl('stop', { offset: '100%', 'stop-color': '#2a3a8f' }),
+  ])));
+
+  // Edges: hub -> each dispatched agent
+  agentPositions.forEach(p => {
+    const isActive = nodeStatus(p.t) === 'current';
+    svg.appendChild(svgEl('path', {
+      class: 'fabric-edge' + (isActive ? ' active' : ''),
+      d: `M ${cx} ${hubY + hubR} C ${cx} ${hubY + hubR + 34}, ${p.x} ${p.y - agentR - 30}, ${p.x} ${p.y - agentR}`,
+    }));
+  });
+
+  // Edges: agents/prior stage -> each synthesis stage, from real depends_on
+  spineLayers.forEach(layer => layer.forEach(t => {
+    const to = spinePositions[t.id];
+    const isActive = nodeStatus(t) === 'current';
+    (t.depends_on.length ? t.depends_on : ['__hub__']).forEach(depId => {
+      let fromPos;
+      if (depId === '__hub__') fromPos = { x: cx, y: hubY + hubR };
+      else if (spinePositions[depId]) fromPos = { x: spinePositions[depId].x + spinePositions[depId].w / 2, y: spinePositions[depId].y + spinePositions[depId].h };
+      else { const ap = agentPositions.find(p => p.id === depId); fromPos = ap ? { x: ap.x, y: ap.y + agentR } : null; }
+      if (!fromPos || !to) return;
+      const x2 = to.x + to.w / 2, y2 = to.y;
+      const midY = (fromPos.y + y2) / 2;
+      svg.appendChild(svgEl('path', {
+        class: 'fabric-edge' + (isActive ? ' active' : ''),
+        d: `M ${fromPos.x} ${fromPos.y} C ${fromPos.x} ${midY}, ${x2} ${midY}, ${x2} ${y2}`,
+      }));
+    });
+  }));
+
+  // Hub
+  const hub = svgEl('g', { class: 'fabric-hub', transform: `translate(${cx},${hubY})` });
+  hub.appendChild(svgEl('circle', { r: hubR, fill: 'url(#fabricHub)' }));
+  const hubIcon = icon('cpu', 20); hubIcon.setAttribute('x', -10); hubIcon.setAttribute('y', -16);
+  hub.appendChild(hubIcon);
+  hub.appendChild(svgEl('text', { class: 'fabric-hub-label', y: 18 }, [document.createTextNode('Orchestrator')]));
+  svg.appendChild(hub);
+
+  // Dispatched agents (radial burst)
+  agentPositions.forEach(p => {
+    const meta = nodeMeta(p.t.assigned_agent);
+    const st = nodeStatus(p.t);
+    const call = agentCallByName[p.t.assigned_agent];
+    const g = svgEl('g', { class: `fabric-agent ${st}`, transform: `translate(${p.x},${p.y})` });
+    g.appendChild(svgEl('circle', { r: agentR }));
+    const ic = icon(meta.icon || 'search', 15); ic.setAttribute('x', -7.5); ic.setAttribute('y', -7.5);
+    g.appendChild(ic);
+    if (st === 'current') g.appendChild(svgEl('animate', { attributeName: 'r', values: `${agentR};${agentR + 3};${agentR}`, dur: '1.4s', repeatCount: 'indefinite' }));
+    g.appendChild(svgEl('text', { class: 'fabric-agent-name', y: agentR + 15 }, [document.createTextNode(truncate(meta.name.replace(' Agent', ''), 15))]));
+    const metaTxt = st === 'done' && call ? fmtMs(call.latency_ms) : st === 'current' ? 'running…' : st === 'failed' ? 'failed' : 'pending';
+    g.appendChild(svgEl('text', { class: 'fabric-agent-meta', y: agentR + 28 }, [document.createTextNode(metaTxt)]));
     svg.appendChild(g);
   });
 
-  const wrap = el('div', { class: 'orchestration-wrap' }, svg);
-  return wrap;
+  // Synthesis pipeline (linear spine)
+  spineLayers.forEach(layer => layer.forEach(t => {
+    const pos = spinePositions[t.id];
+    const meta = nodeMeta(t.assigned_agent);
+    const st = nodeStatus(t);
+    const g = svgEl('g', { class: `orch-node ${st}`, transform: `translate(${pos.x},${pos.y})` });
+    g.appendChild(svgEl('rect', { width: pos.w, height: pos.h, rx: 10 }));
+    const ic = icon(meta.icon || 'activity', 15); ic.setAttribute('x', 12); ic.setAttribute('y', (pos.h - 15) / 2);
+    g.appendChild(ic);
+    g.appendChild(svgEl('text', { class: 'n-name', x: 36, y: pos.h / 2 - 3 }, [document.createTextNode(truncate(meta.name, 17))]));
+    const metaText = st === 'done' && timings[meta.stage] != null ? fmtMs(timings[meta.stage]) : st === 'current' ? 'running…' : st === 'failed' ? 'failed' : 'pending';
+    g.appendChild(svgEl('text', { class: 'n-meta', x: 36, y: pos.h / 2 + 13 }, [document.createTextNode(metaText)]));
+    svg.appendChild(g);
+  }));
+
+  return el('div', { class: 'orchestration-wrap' }, svg);
 }
-function truncate(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 
 function orchestrationCard(job, r) {
   const card = el('div', { class: 'card' });
-  card.appendChild(el('div', { class: 'section-head' }, [el('h2', { class: 'section-title' }, 'Execution'), el('span', { class: 'faint', style: 'font-size:0.78rem;' }, job.status === 'running' ? 'Live' : 'Completed')]));
-  if (r.plan) card.appendChild(orchestrationDiagram(r.plan, r, job));
+  card.appendChild(el('div', { class: 'section-head' }, [el('h2', { class: 'section-title' }, 'Live Orchestration'), el('span', { class: 'faint', style: 'font-size:0.78rem;' }, job.status === 'running' ? 'In progress' : 'Completed')]));
+  if (r.plan) card.appendChild(researchFabricDiagram(r.plan, r, job));
   else card.appendChild(el('p', { class: 'muted' }, 'No plan recorded for this run.'));
   return card;
 }
@@ -1196,7 +1464,10 @@ function agentActivityCard(r) {
     const meta = nodeMeta(a.agent);
     const statusCls = a.success ? 'completed' : 'failed';
     const c = el('div', { class: 'agent-card' }, [
-      el('div', { class: 'top' }, [el('span', { class: 'name' }, meta.name), el('span', { class: `status-line ${statusCls}` }, [el('span', { class: 'dot ' + (a.success ? 'ok' : 'err') }), a.success ? 'Completed' : 'Failed'])]),
+      el('div', { class: 'top' }, [
+        el('span', { class: 'name-with-icon' }, [icon(meta.icon || 'grid', 15), el('span', { class: 'name' }, meta.name)]),
+        el('span', { class: `status-line ${statusCls}` }, [el('span', { class: 'dot ' + (a.success ? 'ok' : 'err') }), a.success ? 'Completed' : 'Failed']),
+      ]),
       el('div', { class: 'role' }, meta.role),
       el('div', { class: 'stats' }, [el('span', {}, ['Evidence ', el('b', {}, String(a.evidence_count))]), el('span', {}, ['Time ', el('b', {}, fmtMs(a.latency_ms))])]),
     ]);
@@ -1207,47 +1478,85 @@ function agentActivityCard(r) {
   return card;
 }
 
-function buildConstellation(agentCalls, size) {
-  size = size || 460;
-  const cx = size / 2, cy = size / 2, hubR = 46, nodeR = 34, orbitR = size / 2 - nodeR - 14;
-  const svg = svgEl('svg', { class: 'constellation-svg', viewBox: `0 0 ${size} ${size}`, width: '100%', height: size, role: 'img', 'aria-label': 'Agent network' });
-  const defs = svgEl('defs', {}, svgEl('radialGradient', { id: 'hubGradient' }, [
+/* =====================================================================
+   Agent Network — interactive architecture explorer for the Agents
+   tab. Full 7-agent roster arranged radially around the orchestrator;
+   clicking (or Enter/Space on) an agent opens the detail panel below.
+   Status/latency shown are real, from the selected run's agent_calls
+   when one exists — otherwise every agent is honestly "idle".
+===================================================================== */
+function agentNetworkDiagram(agentCalls) {
+  const size = 460;
+  const cx = size / 2, cy = size / 2, hubR = 42, nodeR = 36, orbitR = size / 2 - nodeR - 16;
+  const svg = svgEl('svg', { class: 'constellation-svg', viewBox: `0 0 ${size} ${size}`, width: '100%', height: size, role: 'img', 'aria-label': 'Agent network — select an agent for details' });
+  svg.appendChild(svgEl('defs', {}, svgEl('radialGradient', { id: 'hubGradient' }, [
     svgEl('stop', { offset: '0%', 'stop-color': 'var(--accent)' }),
     svgEl('stop', { offset: '100%', 'stop-color': '#2a3a8f' }),
-  ]));
-  svg.appendChild(defs);
+  ])));
+  const keys = Object.keys(AGENT_META);
+  const callByKey = Object.fromEntries((agentCalls || []).map(a => [a.agent, a]));
 
-  const n = agentCalls.length || Object.keys(AGENT_META).length;
-  const items = agentCalls.length ? agentCalls.map(a => ({ id: a.agent, status: a.success ? 'completed' : 'failed', latency: a.latency_ms }))
-    : Object.keys(AGENT_META).map(id => ({ id, status: 'idle', latency: null }));
-
-  items.forEach((item, i) => {
-    const angle = (2 * Math.PI * i) / items.length - Math.PI / 2;
+  keys.forEach((key, i) => {
+    const angle = (2 * Math.PI * i) / keys.length - Math.PI / 2;
     const x = cx + orbitR * Math.cos(angle), y = cy + orbitR * Math.sin(angle);
     svg.appendChild(svgEl('line', { class: 'const-edge', x1: cx, y1: cy, x2: x, y2: y }));
   });
 
-  svg.appendChild(svgEl('g', { class: 'const-hub' }, [
-    svgEl('circle', { cx, cy, r: hubR }),
-    svgEl('text', { x: cx, y: cy - 2 }, [document.createTextNode('SYNQ')]),
-    svgEl('text', { x: cx, y: cy + 13, style: 'font-size:8px; fill: var(--text-faint); font-weight:500;' }, [document.createTextNode('Orchestrator')]),
-  ]));
+  const hub = svgEl('g', { class: 'const-hub' });
+  hub.appendChild(svgEl('circle', { cx, cy, r: hubR }));
+  const hi = icon('cpu', 20); hi.setAttribute('x', cx - 10); hi.setAttribute('y', cy - 16);
+  hub.appendChild(hi);
+  hub.appendChild(svgEl('text', { x: cx, y: cy + 21 }, [document.createTextNode('SYNQ')]));
+  svg.appendChild(hub);
 
-  items.forEach((item, i) => {
-    const angle = (2 * Math.PI * i) / items.length - Math.PI / 2;
+  keys.forEach((key, i) => {
+    const angle = (2 * Math.PI * i) / keys.length - Math.PI / 2;
     const x = cx + orbitR * Math.cos(angle), y = cy + orbitR * Math.sin(angle);
-    const meta = AGENT_META[item.id] || { name: item.id };
-    const g = svgEl('g', { class: `const-node ${item.status}` });
-    g.appendChild(svgEl('circle', { cx: x, cy: y, r: nodeR }));
-    if (item.status === 'running') g.appendChild(svgEl('animate', { attributeName: 'r', values: `${nodeR};${nodeR+3};${nodeR}`, dur: '1.6s', repeatCount: 'indefinite' }));
-    const label = meta.name.replace(' Agent', '').replace('Web Research', 'Web');
-    const words = label.split(' ');
-    words.forEach((w, wi) => {
-      g.appendChild(svgEl('text', { x, y: y + (wi - (words.length - 1) / 2) * 11 + 3, style: 'font-size:10px; fill: var(--text); text-anchor:middle; font-weight:600;' }, [document.createTextNode(w)]));
+    const call = callByKey[key];
+    const status = call ? (call.success ? 'completed' : 'failed') : 'idle';
+    const meta = AGENT_META[key];
+    const selected = state.selectedAgentKey === key;
+    const g = svgEl('g', {
+      class: `const-node ${status}${selected ? ' selected' : ''}`, transform: `translate(${x},${y})`,
+      tabindex: '0', role: 'button', 'aria-label': `${meta.name} — ${status}`,
     });
+    g.appendChild(svgEl('circle', { r: nodeR }));
+    const ic = icon(meta.icon, 17); ic.setAttribute('x', -8.5); ic.setAttribute('y', -14);
+    g.appendChild(ic);
+    g.appendChild(svgEl('text', { class: 'const-node-label', y: nodeR - 9 }, [document.createTextNode(meta.name.replace(' Agent', ''))]));
+    const activate = () => { state.selectedAgentKey = key; renderAgentsPage(); };
+    g.addEventListener('click', activate);
+    g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } });
     svg.appendChild(g);
   });
   return svg;
+}
+
+function agentDetailPanel(key, agentCalls) {
+  const panel = el('div', { class: 'agent-detail-panel' });
+  if (!key) {
+    panel.appendChild(el('div', { class: 'agent-detail-empty' }, [
+      icon('share-2', 28),
+      el('p', {}, 'Select an agent in the network to see its role and, when available, its real outcome from the selected run.'),
+    ]));
+    return panel;
+  }
+  const meta = AGENT_META[key];
+  const call = (agentCalls || []).find(a => a.agent === key);
+  panel.appendChild(el('div', { class: 'agent-detail-head' }, [
+    el('span', { class: 'agent-detail-icon' }, icon(meta.icon, 22)),
+    el('div', {}, [el('div', { class: 'agent-detail-name' }, meta.name), el('div', { class: 'agent-detail-role' }, meta.role)]),
+  ]));
+  const dl = el('dl', { class: 'agent-detail-stats' });
+  [
+    ['Status', call ? (call.success ? 'Completed' : 'Failed') : 'Idle — not dispatched in the selected run'],
+    ['Latency', call ? fmtMs(call.latency_ms) : '—'],
+    ['Evidence produced', call ? String(call.evidence_count) : '—'],
+    ['Tool used', meta.tool],
+  ].forEach(([k, v]) => { dl.appendChild(el('dt', {}, k)); dl.appendChild(el('dd', {}, v)); });
+  panel.appendChild(dl);
+  if (call && !call.success && call.error) panel.appendChild(el('div', { class: 'err-msg', style: 'margin-top: var(--sp-3);' }, call.error));
+  return panel;
 }
 
 /* =====================================================================
@@ -1256,6 +1565,12 @@ function buildConstellation(agentCalls, size) {
 function reportCard(r) {
   const card = el('div', { class: 'card' });
   card.appendChild(el('div', { class: 'section-head' }, el('h2', { class: 'section-title' }, 'Research Report')));
+  const stats = el('div', { class: 'run-stat-row', style: 'margin-bottom: var(--sp-4);' });
+  if (r.confidence != null) stats.appendChild(statChip('activity', `${r.confidence.toFixed(2)} confidence`));
+  if (r.evidence) stats.appendChild(statChip('layers', `${r.evidence.length} evidence items`));
+  if (r.verification) stats.appendChild(statChip(r.verification.all_claims_supported ? 'check-circle' : 'alert-triangle',
+    r.verification.all_claims_supported ? 'All claims verified' : `${(r.verification.unsupported_claims || []).length} claim(s) flagged`));
+  if (stats.children.length) card.appendChild(stats);
   const body = el('div', { class: 'report-doc' });
   body.innerHTML = renderMarkdown(r.final_report_markdown);
   card.appendChild(body);
@@ -1270,9 +1585,16 @@ function evidenceCard(r) {
   Object.entries(byCluster).forEach(([cluster, items]) => {
     const wrap = el('div', { class: 'evidence-cluster' });
     const itemsEl = el('div', { class: 'evidence-items', style: 'display:none;' });
-    wrap.appendChild(el('button', { class: 'evidence-cluster-head', onclick: () => { itemsEl.style.display = itemsEl.style.display === 'none' ? '' : 'none'; } }, [
-      el('span', { class: 'name' }, cluster), el('span', { class: 'count' }, `${items.length} item${items.length === 1 ? '' : 's'} ▾`),
-    ]));
+    const head = el('button', { class: 'evidence-cluster-head' }, [
+      el('span', { class: 'name' }, cluster),
+      el('span', { class: 'cluster-right' }, [el('span', { class: 'count' }, `${items.length} item${items.length === 1 ? '' : 's'}`), icon('chevron-down', 14)]),
+    ]);
+    head.addEventListener('click', () => {
+      const open = itemsEl.style.display === 'none';
+      itemsEl.style.display = open ? '' : 'none';
+      head.classList.toggle('open', open);
+    });
+    wrap.appendChild(head);
     items.forEach(e => {
       const stanceBadge = e.stance === 'supporting' ? 'ok' : (e.stance === 'contradicting' ? 'err' : 'neutral');
       const sm = sourceMeta(e.source);
@@ -1283,6 +1605,7 @@ function evidenceCard(r) {
         el('span', { class: 'claim' }, e.claim),
         el('span', { class: `badge ${stanceBadge}` }, e.stance),
       ]));
+      card2.appendChild(el('div', { class: 'evidence-confidence-bar' }, el('span', { style: `width:${Math.round(e.confidence * 100)}%` })));
       card2.appendChild(el('div', { class: 'detail' }, el('dl', {}, [
         el('dt', {}, 'Source detail'), el('dd', {}, e.source_detail || '—'),
         el('dt', {}, 'Confidence'), el('dd', {}, String(e.confidence)),
@@ -1302,7 +1625,7 @@ function verificationCard(r) {
   const card = el('div', { class: 'card' });
   card.appendChild(el('div', { class: 'section-head' }, el('h2', { class: 'section-title' }, 'Claim Verification')));
   card.appendChild(el('div', { class: 'verification-hero' }, [
-    el('span', { class: 'icon' }, v.all_claims_supported ? '✓' : '⚠'),
+    el('span', { class: `verification-hero-icon ${v.all_claims_supported ? 'ok' : 'warn'}` }, icon(v.all_claims_supported ? 'check-circle' : 'alert-triangle', 24)),
     el('div', {}, [
       el('div', { class: 'headline', style: v.all_claims_supported ? 'color: var(--ok);' : 'color: var(--warn);' },
         v.all_claims_supported ? 'All Claims Verified' : `${(v.unsupported_claims || []).length} Claim(s) Flagged`),
@@ -1394,26 +1717,57 @@ function renderRunWorkspace(job, trace) {
 /* =====================================================================
    Research Runs tab — full history
 ===================================================================== */
+function emptyState(iconName, title, sub, ctaLabel, onClick) {
+  const box = el('div', { class: 'card empty-state' });
+  box.appendChild(el('div', { class: 'empty-state-icon' }, icon(iconName, 26)));
+  box.appendChild(el('h3', { style: 'margin-bottom:6px;' }, title));
+  box.appendChild(el('p', { class: 'muted', style: 'margin:0 0 18px;' }, sub));
+  if (ctaLabel) {
+    const btn = el('button', { class: 'btn-submit', type: 'button' }, ctaLabel);
+    btn.addEventListener('click', onClick);
+    box.appendChild(btn);
+  }
+  return box;
+}
+
+function runHistoryCard(r) {
+  const res = r.result || {};
+  const card = el('div', { class: 'run-card', onclick: () => selectRun(r.run_id) });
+  card.appendChild(el('div', { class: 'run-card-top' }, [
+    el('span', { class: `badge ${badgeClassFor(r.status)}` }, r.status),
+    el('span', { class: 'faint', style: 'font-size:0.72rem;' }, relTime(r.created_at)),
+  ]));
+  card.appendChild(el('div', { class: 'run-card-q' }, r.query || '(empty query)'));
+  const stats = el('div', { class: 'run-card-stats' });
+  if (r.status === 'completed') {
+    const dur = r.completed_at ? `${((new Date(r.completed_at) - new Date(r.created_at)) / 1000).toFixed(1)}s` : '—';
+    stats.appendChild(statChip('clock', dur));
+    if (res.confidence != null) stats.appendChild(statChip('activity', `${res.confidence.toFixed(2)} confidence`));
+    if (res.evidence) stats.appendChild(statChip('layers', `${res.evidence.length} evidence`));
+    if (res.agent_calls) stats.appendChild(statChip('share-2', `${res.agent_calls.length} agents`));
+  } else if (r.status === 'failed') {
+    stats.appendChild(el('span', { class: 'faint', style: 'font-size:0.78rem;' }, 'This run did not complete.'));
+  } else {
+    stats.appendChild(el('span', { class: 'faint', style: 'font-size:0.78rem;' }, r.current_stage ? `Running — ${r.current_stage}` : 'Queued'));
+  }
+  card.appendChild(stats);
+  card.appendChild(el('div', { class: 'run-card-cta' }, [el('span', {}, 'View Research'), icon('arrow-right', 15)]));
+  return card;
+}
+
 function renderRunsPage() {
   const page = qs('#page-runs'); page.innerHTML = '';
   page.appendChild(el('div', { class: 'section-head' }, [
-    el('h2', { class: 'section-title' }, 'Research Runs'),
-    el('span', { class: 'faint', style: 'font-size:0.78rem;' }, `${state.runs.length} shown`),
+    el('div', {}, [el('p', { class: 'eyebrow' }, 'History'), el('h2', { class: 'section-title', style: 'font-size:1.25rem;' }, 'Research Runs')]),
+    el('span', { class: 'faint', style: 'font-size:0.78rem;' }, `${state.runs.length} run${state.runs.length === 1 ? '' : 's'}`),
   ]));
   if (!state.runs.length) {
-    page.appendChild(el('div', { class: 'card' }, el('p', { class: 'empty-note' }, 'No research runs yet — start one from Command Center.')));
+    page.appendChild(emptyState('clock', 'No research yet', 'Your research workspace is ready.', 'Start your first investigation', () => qs('#new-research-btn').click()));
     return;
   }
-  const grid = el('div', { class: 'runs-grid' });
-  state.runs.forEach(r => {
-    grid.appendChild(el('div', { class: 'run-list-row', onclick: () => selectRun(r.run_id) }, [
-      el('span', { class: 'q' }, r.query || '(empty query)'),
-      el('span', { class: `badge ${badgeClassFor(r.status)}` }, r.status),
-      el('span', { class: 'rid' }, shortId(r.run_id)),
-      el('span', { class: 'faint', style: 'font-size:0.76rem;' }, relTime(r.created_at)),
-    ]));
-  });
-  page.appendChild(el('div', { class: 'card' }, grid));
+  const grid = el('div', { class: 'runs-card-grid' + (state.runs.length === 1 ? ' solo' : '') });
+  state.runs.forEach(r => grid.appendChild(runHistoryCard(r)));
+  page.appendChild(grid);
 }
 
 /* =====================================================================
@@ -1423,26 +1777,17 @@ function renderAgentsPage() {
   const page = qs('#page-agents'); page.innerHTML = '';
   page.appendChild(el('p', { class: 'eyebrow' }, 'Agent Architecture'));
   page.appendChild(el('h2', { style: 'margin-bottom: 6px;' }, 'Agent Network'));
-  page.appendChild(el('p', { class: 'muted', style: 'margin: 0 0 24px; max-width:60ch;' }, 'SYNQ dispatches only the specialist agents relevant to a query’s classified intent — not every agent runs on every request. This view shows the full roster and, when a run is selected, that run’s real execution outcome.'));
+  page.appendChild(el('p', { class: 'muted', style: 'margin: 0 0 24px; max-width:64ch;' },
+    "SYNQ dispatches only the specialist agents relevant to a query's classified intent — not every agent runs on every request. Select an agent below to inspect its role; when a research run is selected, that run's real outcome is shown too."));
 
   const activeRun = state.selectedRunId ? state.runs.find(r => r.run_id === state.selectedRunId) : null;
   const agentCalls = (activeRun && activeRun.result && activeRun.result.agent_calls) || [];
+  if (!state.selectedAgentKey && agentCalls.length) state.selectedAgentKey = agentCalls[0].agent;
 
-  page.appendChild(el('div', { class: 'card', style: 'display:flex; justify-content:center; padding: 32px;' }, buildConstellation(agentCalls)));
-
-  const grid = el('div', { class: 'agent-grid' });
-  Object.entries(AGENT_META).forEach(([key, meta]) => {
-    const call = agentCalls.find(a => a.agent === key);
-    const statusCls = call ? (call.success ? 'completed' : 'failed') : 'idle';
-    const card = el('div', { class: 'agent-card' }, [
-      el('div', { class: 'top' }, [el('span', { class: 'name' }, meta.name), el('span', { class: `status-line ${statusCls}` }, [el('span', { class: `dot ${statusCls === 'completed' ? 'ok' : statusCls === 'failed' ? 'err' : 'neutral'}` }), call ? (call.success ? 'Completed' : 'Failed') : 'Idle'])]),
-      el('div', { class: 'role' }, meta.role),
-      el('span', { class: 'tool-tag' }, meta.tool),
-    ]);
-    if (call) card.appendChild(el('div', { class: 'stats', style: 'margin-top:8px;' }, [el('span', {}, ['Evidence ', el('b', {}, String(call.evidence_count))]), el('span', {}, ['Time ', el('b', {}, fmtMs(call.latency_ms))])]));
-    grid.appendChild(card);
-  });
-  page.appendChild(grid);
+  const layout = el('div', { class: 'agent-network-layout' });
+  layout.appendChild(el('div', { class: 'card', style: 'display:flex; justify-content:center; padding: 28px;' }, agentNetworkDiagram(agentCalls)));
+  layout.appendChild(el('div', { class: 'card' }, agentDetailPanel(state.selectedAgentKey, agentCalls)));
+  page.appendChild(layout);
 }
 
 /* =====================================================================
@@ -1458,21 +1803,26 @@ function ring(pct, size) {
   ]);
   return svg;
 }
+function plainKpi(iconName, label, value) {
+  return el('div', { class: 'kpi-card' }, [
+    el('div', { class: 'kpi-card-icon' }, icon(iconName, 15)),
+    el('div', { class: 'k' }, label),
+    el('div', { class: value == null ? 'v dim' : 'v' }, value == null ? 'Not evaluated' : value),
+  ]);
+}
 function fleetKpiGrid(body) {
   const grid = el('div', { class: 'kpi-grid' });
-  const pct = (x) => x == null ? null : x;
-  const ringCard = (label, value) => el('div', { class: 'kpi-card' }, [
+  const ringCard = (iconName, label, value) => el('div', { class: 'kpi-card' }, [
+    el('div', { class: 'kpi-card-icon' }, icon(iconName, 15)),
     el('div', { class: 'k' }, label),
-    el('div', { class: 'kpi-ring-wrap' }, [ring(pct(value)), el('div', { class: value == null ? 'v dim' : 'v' }, value == null ? 'Not evaluated' : `${Math.round(value * 100)}%`)]),
+    el('div', { class: 'kpi-ring-wrap' }, [ring(value), el('div', { class: value == null ? 'v dim' : 'v' }, value == null ? 'Not evaluated' : `${Math.round(value * 100)}%`)]),
   ]);
-  const plainCard = (label, value) => el('div', { class: 'kpi-card' }, [el('div', { class: 'k' }, label), el('div', { class: value == null ? 'v dim' : 'v' }, value == null ? 'Not evaluated' : String(value))]);
 
-  grid.appendChild(plainCard('Research Runs', body.total_runs));
-  grid.appendChild(ringCard('Completion Rate', body.completion_rate));
-  grid.appendChild(ringCard('Verification Pass Rate', body.verification_pass_rate));
-  grid.appendChild(plainCard('Avg. Confidence', body.avg_confidence != null ? body.avg_confidence.toFixed(2) : null));
-  grid.appendChild(plainCard('Avg. Latency', body.avg_latency_ms != null ? fmtMs(body.avg_latency_ms) : null));
-  grid.appendChild(ringCard('Real Inference Rate', body.real_llm_inference_rate));
+  grid.appendChild(plainKpi('bar-chart', 'Research Runs', String(body.total_runs)));
+  grid.appendChild(ringCard('check-circle', 'Completion Rate', body.completion_rate));
+  grid.appendChild(ringCard('shield', 'Verification Pass Rate', body.verification_pass_rate));
+  grid.appendChild(ringCard('activity', 'Real Inference Rate', body.real_llm_inference_rate));
+  grid.appendChild(plainKpi('activity', 'Avg. Confidence', body.avg_confidence != null ? body.avg_confidence.toFixed(2) : null));
   return grid;
 }
 
@@ -1480,24 +1830,21 @@ async function renderAnalyticsPage() {
   const page = qs('#page-analytics'); page.innerHTML = '';
   page.appendChild(el('p', { class: 'eyebrow' }, 'System Metrics'));
   page.appendChild(el('h2', { style: 'margin-bottom: 6px;' }, 'Analytics'));
-  page.appendChild(el('p', { class: 'muted', style: 'margin: 0 0 24px;' }, 'Aggregated across recent runs — computed from each run’s own stored result. Nothing here is a fabricated trend; percentages reflect this snapshot only.'));
+  page.appendChild(el('p', { class: 'muted', style: 'margin: 0 0 24px; max-width:64ch;' }, "Aggregated across recent runs, computed directly from each run's own stored result. Nothing here is a fabricated trend — percentages reflect this snapshot only."));
 
   const { ok, body } = await apiGet('/stats');
   if (!ok) { page.appendChild(errorBanner('Could not load system metrics.')); return; }
-  if (!body.total_runs) { page.appendChild(el('div', { class: 'card' }, el('p', { class: 'empty-note' }, 'No completed research runs yet — metrics will appear here once at least one run finishes.'))); return; }
+  if (!body.total_runs) { page.appendChild(emptyState('bar-chart', 'No data yet', 'Metrics will appear here once at least one research run finishes.')); return; }
 
   page.appendChild(fleetKpiGrid(body));
 
-  const extra = el('div', { class: 'card', style: 'margin-top:20px;' }, [
-    el('div', { class: 'run-kpis' }, [
-      runKpi('Completed', String(body.completed)),
-      runKpi('Failed', String(body.failed)),
-      runKpi('In progress', String(body.in_progress)),
-      runKpi('Avg. evidence / run', body.avg_evidence_count != null ? body.avg_evidence_count.toFixed(1) : '—'),
-      runKpi('Fallback inference rate', body.real_llm_inference_rate != null ? `${Math.round((1 - body.real_llm_inference_rate) * 100)}%` : 'Not evaluated'),
-    ]),
-  ]);
-  page.appendChild(extra);
+  const grid2 = el('div', { class: 'kpi-grid', style: 'margin-top: var(--sp-4);' });
+  grid2.appendChild(plainKpi('clock', 'Avg. Latency', body.avg_latency_ms != null ? fmtMs(body.avg_latency_ms) : null));
+  grid2.appendChild(plainKpi('layers', 'Avg. Evidence / Run', body.avg_evidence_count != null ? body.avg_evidence_count.toFixed(1) : null));
+  grid2.appendChild(plainKpi('check-circle', 'Completed', String(body.completed)));
+  grid2.appendChild(plainKpi('alert-triangle', 'Failed', String(body.failed)));
+  grid2.appendChild(plainKpi('refresh-cw', 'Fallback Inference Rate', body.real_llm_inference_rate != null ? `${Math.round((1 - body.real_llm_inference_rate) * 100)}%` : null));
+  page.appendChild(grid2);
 }
 
 /* =====================================================================
