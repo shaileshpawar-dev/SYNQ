@@ -23,7 +23,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.adapters.job_store import get_job_store
@@ -163,6 +163,14 @@ def _require_completed(run_id: str) -> ResearchJob:
         raise HTTPException(status_code=409,
                              detail=f"run_id={run_id} is '{job.status.value}', not completed yet")
     return job
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    """The public root has no content of its own — the dashboard is the
+    actual landing experience, so this is a plain redirect rather than a
+    duplicate or a 404 a first-time visitor would hit."""
+    return RedirectResponse(url="/dashboard")
 
 
 @app.get("/health")

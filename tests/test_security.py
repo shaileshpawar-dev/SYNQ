@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -36,16 +37,39 @@ def _isolated_data_dir(tmp_path, monkeypatch):
 
 
 def test_dashboard_runs_list_escapes_query_text():
-    """Regression for a real XSS: the runs-list row previously rendered
-    ${(r.query || '').slice(0, 70)} directly into innerHTML with no
-    escaping, and the dashboard polls /runs every 5s automatically — a
-    malicious query string would execute in any viewer's browser
-    without interaction. Static-source check since this project has no
-    browser-test infrastructure: the vulnerable unescaped pattern must
-    be gone, and the fixed esc()-wrapped pattern must be present."""
-    assert "${(r.query || '').slice(0, 70)}" not in DASHBOARD_HTML, \
-        "runs-list row must not interpolate query text unescaped into innerHTML"
-    assert "${esc((r.query || '').slice(0, 70))}" in DASHBOARD_HTML
+    """Regression for a real XSS: the original dashboard rendered
+    user-supplied query text directly into innerHTML with no escaping,
+    and the dashboard polls /runs every 5s automatically — a malicious
+    query string would execute in any viewer's browser without
+    interaction. The portfolio-redesign dashboard rebuilds the DOM with
+    an el() helper that appends string children via createTextNode
+    (never through innerHTML), which is structurally immune to this
+    class of bug rather than reliant on remembering to call esc()
+    everywhere. Static-source checks since this project has no
+    browser-test infrastructure:
+      1. The DOM-building helper actually uses createTextNode for
+         string children (the real safety mechanism).
+      2. The only place raw content is assigned via .innerHTML with
+         non-empty content is the markdown report renderer, and that
+         renderer escapes its input before constructing any HTML.
+      3. Every other .innerHTML assignment in the file is a clear
+         ('') — never content built from a template literal.
+    """
+    assert "createTextNode" in DASHBOARD_HTML, \
+        "the DOM-building helper must use createTextNode for text content, not innerHTML"
+
+    assignments = re.findall(r"\.innerHTML\s*=\s*(.+?);", DASHBOARD_HTML)
+    non_empty = [a for a in assignments if a.strip() not in ("''", '""')]
+    assert non_empty == ["renderMarkdown(r.final_report_markdown)"], (
+        "found an .innerHTML assignment with real content outside the vetted markdown "
+        f"renderer — audit it for unescaped interpolation: {non_empty}"
+    )
+
+    render_markdown_src = re.search(r"function renderMarkdown\(md\) \{(.*?)\n\}", DASHBOARD_HTML, re.DOTALL)
+    assert render_markdown_src, "renderMarkdown function not found"
+    body_lines = [ln for ln in render_markdown_src.group(1).split("\n") if ln.strip()]
+    assert "esc(" in body_lines[0], \
+        "renderMarkdown must escape its input (via esc()) before building any HTML from it, as its very first step"
 
 
 def test_malicious_query_survives_api_unescaped_but_dashboard_would_escape_it():

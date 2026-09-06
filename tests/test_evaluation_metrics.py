@@ -419,7 +419,7 @@ def test_evaluate_without_new_kwargs_defaults_honestly_not_crashing():
 
 def test_dashboard_renders_new_evaluation_metrics():
     from app.api.dashboard import DASHBOARD_HTML
-    assert "renderEvaluation" in DASHBOARD_HTML
+    assert "technicalDetailsCard" in DASHBOARD_HTML
     for field in ("retrieval_quality", "planning_efficiency", "tool_usage_quality", "eval_breakdown"):
         assert field in DASHBOARD_HTML, f"dashboard doesn't reference {field}"
     # Heuristic metrics must say so in the UI, not just in code comments.

@@ -281,8 +281,20 @@ def test_stats_endpoint_aggregates_real_run_data(client):
 def test_dashboard_serves_control_center_page(client):
     resp = client.get("/dashboard")
     assert resp.status_code == 200
-    assert "Research Control Center" in resp.text
+    assert "SYNQ" in resp.text
     assert "/runs" in resp.text  # fetches real data, doesn't hardcode any
+
+
+def test_root_redirects_to_dashboard(client):
+    """A first-time visitor hitting the bare public URL should land on
+    the actual product experience, not a 404 or an empty JSON root."""
+    resp = client.get("/", follow_redirects=False)
+    assert resp.status_code in (302, 307)
+    assert resp.headers["location"] == "/dashboard"
+
+    resp = client.get("/", follow_redirects=True)
+    assert resp.status_code == 200
+    assert "SYNQ" in resp.text
 
 
 def test_runs_listing_includes_new_run(client):

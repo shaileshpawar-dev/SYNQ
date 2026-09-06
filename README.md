@@ -359,6 +359,21 @@ SYNQ runs on real AWS infrastructure in `ap-south-1`, provisioned by
 other identifiers intentionally omitted here) — this isn't a
 Terraform-validated-but-never-applied scaffold:
 
+**Currently verified:**
+- AWS infrastructure (ECS Fargate, RDS PostgreSQL, ALB, CloudWatch, IAM) — deployed and healthy
+- The public API — every endpoint (`/health`, `/research`, `/status`, `/report`, `/evidence`, `/metrics`, `/trace`, `/stats`) tested against the live ALB, including a full research run end to end
+- The deterministic fallback research pipeline running in production — real evidence, real verification, real report, real evaluation metrics
+- Input validation (query/user_id length limits, empty/whitespace rejection) — confirmed active against the live deployment, not just locally
+
+**Pending:**
+- Real Claude Sonnet 4.6 inference through Amazon Bedrock — the code, IAM policy, and model ID are all correct and deployed (see below), but this AWS account's Bedrock model access is not yet granted. Blocked on an open AWS Support case, not on anything in this codebase.
+
+The deployed image is traceable to an exact commit: build from
+`git rev-parse HEAD`, pushed to ECR by digest (not just the mutable
+`latest` tag), and referenced in the ECS task definition by that same
+digest — `git log`, `docker images`, `aws ecr describe-images`, and
+`aws ecs describe-task-definition` all resolve to the identical SHA256.
+
 - **ECS Fargate**: cluster + service running, desired/running = 1/1.
 - **RDS**: PostgreSQL 16.15, `available`.
 - **ALB**: target group healthy, `/health` returns `200`.
