@@ -24,12 +24,13 @@ import uuid
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.adapters.job_store import get_job_store
 from app.adapters.llm import get_llm
 from app.adapters.trace_store import get_trace_store
 from app.api.dashboard import DASHBOARD_HTML
+from app.core import evaluation
 from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
 from app.core.graph import run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
@@ -45,8 +46,13 @@ app = FastAPI(
 
 
 class ResearchRequest(BaseModel):
-    query: str
-    user_id: str = "anonymous"
+    # max_length bounds are a basic API-hygiene guard (a multi-megabyte
+    # query would flow unbounded into tokenization, LLM prompts, and
+    # every downstream retrieval/fusion step) — generous enough for any
+    # real research question. FastAPI turns a violation into a 422 with
+    # no extra code here.
+    query: str = Field(..., min_length=1, max_length=4000)
+    user_id: str = Field(default="anonymous", max_length=200)
 
 
 class StatusResponse(BaseModel):
@@ -240,6 +246,18 @@ def get_trace(run_id: str) -> dict:
 def list_runs(limit: int = 20) -> list[dict]:
     """Recent runs summary (any status) — powers the /dashboard view."""
     return [j.model_dump() for j in get_job_store().list_recent(limit=limit)]
+
+
+@app.get("/stats")
+def fleet_stats(limit: int = 50) -> dict:
+    """Cross-run aggregate stats over the last `limit` runs — completion
+    rate, verification pass rate, average confidence/evidence/latency,
+    and what fraction of completed runs used real LLM inference versus
+    the labeled deterministic fallback. Pure aggregation over each run's
+    own already-computed result (see evaluation.compute_fleet_stats) —
+    no new instrumentation, nothing synthetic."""
+    jobs = get_job_store().list_recent(limit=limit)
+    return evaluation.compute_fleet_stats(jobs)
 
 
 @app.get("/dashboard", response_class=HTMLResponse)

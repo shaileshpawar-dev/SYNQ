@@ -42,6 +42,26 @@ def test_create_run_returns_202_with_run_id_immediately(client):
     assert body["result"] is None or body["status"] == "completed"
 
 
+def test_create_run_rejects_empty_or_whitespace_query(client):
+    resp = client.post("/research", json={"query": ""})
+    assert resp.status_code == 422  # pydantic min_length=1
+
+    resp = client.post("/research", json={"query": "   "})
+    assert resp.status_code == 400  # passes min_length, caught by the explicit strip() check
+    assert "empty" in resp.json()["detail"]
+
+
+def test_create_run_rejects_excessively_large_query(client):
+    resp = client.post("/research", json={"query": "x" * 5000})
+    assert resp.status_code == 422
+    assert any("query" in str(e.get("loc", "")) for e in resp.json()["detail"])
+
+
+def test_create_run_rejects_excessively_large_user_id(client):
+    resp = client.post("/research", json={"query": "Compare A and B", "user_id": "u" * 500})
+    assert resp.status_code == 422
+
+
 def test_status_endpoint_reports_terminal_state(client):
     resp = client.post("/research", json={"query": "Compare event sourcing and CRUD"})
     run_id = resp.json()["run_id"]
@@ -235,6 +255,27 @@ def test_completed_run_result_includes_new_evaluation_metrics(client):
     metrics = client.get(f"/research/{run_id}/metrics").json()
     assert metrics["eval_scores"] == ev
     assert metrics["eval_breakdown"] == bd
+
+
+def test_stats_endpoint_aggregates_real_run_data(client):
+    """GET /stats — cross-run aggregate (completion rate, verification
+    pass rate, avg confidence/evidence/latency, real-vs-fallback
+    inference rate), computed from real completed runs' own stored
+    results (see evaluation.compute_fleet_stats), not fabricated."""
+    for q in ("Compare event sourcing and CRUD, and recommend one",
+              "Compare vector databases and knowledge graphs for RAG"):
+        resp = client.post("/research", json={"query": q})
+        wait_for_completion(client, resp.json()["run_id"])
+
+    stats = client.get("/stats").json()
+    assert stats["total_runs"] >= 2
+    assert stats["completed"] >= 2
+    assert stats["completion_rate"] == 1.0  # none failed
+    assert 0.0 <= stats["verification_pass_rate"] <= 1.0
+    assert stats["avg_evidence_count"] > 0
+    assert stats["avg_latency_ms"] is not None
+    # No LLM key configured in tests -> every run used the labeled fallback.
+    assert stats["real_llm_inference_rate"] == 0.0
 
 
 def test_dashboard_serves_control_center_page(client):

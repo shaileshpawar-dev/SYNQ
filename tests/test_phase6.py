@@ -69,6 +69,49 @@ def test_fusion_contradiction_detection_is_generic_not_hardcoded():
     assert fused.contradictions, "expected a generic contradiction to be detected across independent sources"
 
 
+def test_fusion_clustering_is_deterministic_across_process_hash_seeds():
+    """Regression test for a real nondeterminism bug: _cluster_evidence()
+    used to build its tie-breaking Counter from raw `set` iteration, so
+    Counter.most_common()'s tie-break (insertion order) depended on
+    Python's per-process hash randomization (PYTHONHASHSEED) — identical
+    evidence could cluster under a different label every process restart.
+    Confirmed directly: the same fixture produced "Stored / Graph" under
+    one hash seed and "Stored / Triples" under another, before the fix
+    (sorting keyword sets before Counter.update()). This is also what
+    caused test_cross_run_semantic_memory_retrieval_through_real_pipeline
+    to fail intermittently — a run's consolidated memory concept name
+    depends on this same clustering, so a different cluster label meant
+    no keyword overlap with a related follow-up query in some process
+    runs. Runs the real clustering code in fresh subprocesses (only way
+    to actually vary PYTHONHASHSEED) across several seeds and asserts
+    identical output."""
+    import json
+    import subprocess
+
+    script = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from app.core.fusion import _cluster_evidence\n"
+        "from app.core.models import Evidence\n"
+        "evs = ["
+        "  Evidence(claim='Every conversation turn is embedded and stored in a vector index for retrieval.', source='a', source_detail='d', confidence=0.8, agent='x'),"
+        "  Evidence(claim='Vector index lookups support fast nearest-neighbor retrieval over embedded turns.', source='b', source_detail='d', confidence=0.7, agent='x'),"
+        "  Evidence(claim='Facts extracted from interactions are stored as subject-predicate-object triples in a graph.', source='a', source_detail='d', confidence=0.8, agent='x'),"
+        "  Evidence(claim='Graph traversal over stored triples surfaces multi-hop connections between facts.', source='b', source_detail='d', confidence=0.7, agent='x'),"
+        "]\n"
+        "import json; print(json.dumps(sorted(_cluster_evidence(evs).keys())))\n"
+    ) % os.path.dirname(os.path.dirname(__file__))
+
+    results = []
+    for seed in ("0", "1", "2", "3", "4"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, check=True)
+        results.append(json.loads(out.stdout.strip()))
+
+    assert all(r == results[0] for r in results), (
+        f"clustering produced different labels across hash seeds: {results}"
+    )
+
+
 def test_reasoning_template_fallback_is_topic_agnostic():
     """The deterministic (no-API-key) reasoning path used to look up an
     'enterprise_fit' note from a dict keyed to five fixed cluster names

@@ -56,9 +56,11 @@ from app.core.models import (
     EvalScores,
     Evidence,
     FusedKnowledge,
+    JobStatus,
     LLMCallRecord,
     ReasoningOutput,
     ReflectionResult,
+    ResearchJob,
     ResearchPlan,
     ToolCallRecord,
     VerificationResult,
@@ -558,3 +560,72 @@ def evaluate(
         "tool_usage_quality": tool_breakdown,
     }
     return scores, breakdown
+
+
+def compute_fleet_stats(jobs: list[ResearchJob]) -> dict:
+    """
+    Cross-run aggregate stats — every per-run metric above (faithfulness,
+    citation_accuracy, ...) describes ONE run; nothing in this codebase
+    previously summarized run outcomes ACROSS runs (e.g. "what fraction
+    of submitted research requests actually complete"), even though
+    JobStore already persists everything needed to compute that for
+    real. Pure aggregation over each job's own already-computed,
+    already-stored result — no new instrumentation, no synthetic
+    numbers, and jobs still queued/running are counted for completion
+    rate but excluded from the qualitative averages below (there's
+    nothing to average yet).
+
+    Returns real 0/0-safe aggregates:
+      - total_runs, completed, failed, in_progress
+      - completion_rate      : completed / (completed + failed) — in-
+        progress runs excluded since their outcome isn't decided yet
+      - avg_confidence       : mean ReflectionResult.final_confidence
+        across completed runs
+      - verification_pass_rate: fraction of completed runs where every
+        reasoning claim was grounded (VerificationResult.all_claims_supported)
+      - avg_evidence_count   : mean number of evidence items gathered
+      - avg_latency_ms       : mean eval_scores.latency_ms
+      - real_llm_inference_rate: fraction of completed runs where
+        reasoning actually came from a live LLM rather than the
+        labeled deterministic template — the same distinction
+        reasoning_model_used already makes per-run, summarized here.
+    """
+    total = len(jobs)
+    completed = [j for j in jobs if j.status == JobStatus.COMPLETED and j.result]
+    failed = [j for j in jobs if j.status == JobStatus.FAILED]
+    in_progress = [j for j in jobs if j.status in (JobStatus.QUEUED, JobStatus.RUNNING)]
+
+    decided = len(completed) + len(failed)
+    completion_rate = round(len(completed) / decided, 3) if decided else None
+
+    if not completed:
+        return {
+            "total_runs": total, "completed": len(completed), "failed": len(failed),
+            "in_progress": len(in_progress), "completion_rate": completion_rate,
+            "avg_confidence": None, "verification_pass_rate": None,
+            "avg_evidence_count": None, "avg_latency_ms": None,
+            "real_llm_inference_rate": None,
+        }
+
+    confidences = [j.result.get("confidence") for j in completed if j.result.get("confidence") is not None]
+    verified = [j for j in completed if (j.result.get("verification") or {}).get("all_claims_supported")]
+    evidence_counts = [len(j.result.get("evidence") or []) for j in completed]
+    latencies = [(j.result.get("eval_scores") or {}).get("latency_ms") for j in completed]
+    latencies = [lm for lm in latencies if lm is not None]
+    real_inference = [
+        j for j in completed
+        if not (j.result.get("reasoning_model_used") or "").startswith("template:deterministic")
+    ]
+
+    return {
+        "total_runs": total,
+        "completed": len(completed),
+        "failed": len(failed),
+        "in_progress": len(in_progress),
+        "completion_rate": completion_rate,
+        "avg_confidence": round(sum(confidences) / len(confidences), 3) if confidences else None,
+        "verification_pass_rate": round(len(verified) / len(completed), 3),
+        "avg_evidence_count": round(sum(evidence_counts) / len(evidence_counts), 2),
+        "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else None,
+        "real_llm_inference_rate": round(len(real_inference) / len(completed), 3),
+    }

@@ -69,7 +69,14 @@ def _cluster_evidence(all_evidence: list[Evidence]) -> dict[str, list[Evidence]]
     evidence item that contains it, until MAX_CLUSTERS clusters exist or
     evidence runs out. Leftovers become 'General / Cross-cutting'."""
     remaining = list(all_evidence)
-    kw_per_evidence = {id(e): set(extract_keywords(e.claim)) for e in all_evidence}
+    # Keyword sets, sorted once here: Counter.most_common() breaks ties by
+    # insertion order, and feeding it a raw `set` makes that order depend on
+    # Python's per-process hash randomization (PYTHONHASHSEED) — the same
+    # evidence could then cluster under a different label on every process
+    # restart. Confirmed directly: identical input produced "Stored / Graph"
+    # under one hash seed and "Stored / Triples" under another. Sorting
+    # before Counter.update() makes tie-breaking alphabetical and stable.
+    kw_per_evidence = {id(e): sorted(set(extract_keywords(e.claim))) for e in all_evidence}
 
     clusters: dict[str, list[Evidence]] = {}
     while remaining and len(clusters) < MAX_CLUSTERS:
@@ -88,7 +95,7 @@ def _cluster_evidence(all_evidence: list[Evidence]) -> dict[str, list[Evidence]]
         # from the evidence, just more descriptive than one bare keyword.
         co_counts: Counter[str] = Counter()
         for e in members:
-            co_counts.update(kw_per_evidence[id(e)] - {top_kw})
+            co_counts.update(kw for kw in kw_per_evidence[id(e)] if kw != top_kw)
         label = top_kw.replace("-", " ").title()
         if co_counts and co_counts.most_common(1)[0][1] >= 2:
             second_kw = co_counts.most_common(1)[0][0]

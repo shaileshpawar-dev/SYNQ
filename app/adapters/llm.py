@@ -106,8 +106,16 @@ class BedrockLLM(LLM):
 
     def __init__(self, model_id: str | None = None, region: str | None = None):
         import boto3
+        # Newer Claude models on Bedrock (e.g. Sonnet 4.6) are
+        # INFERENCE_PROFILE-only in this account/region — invoke_model
+        # against the bare foundation-model id ("anthropic.claude-sonnet-
+        # 4-6-v1:0") returns ValidationException: "The provided model
+        # identifier is invalid." The inference-profile id routes to the
+        # same model; confirmed via `aws bedrock get-inference-profile`
+        # against a real account. See infra/main.tf's airw_bedrock_invoke
+        # IAM policy for the matching inference-profile resource grant.
         self.model_id = model_id or os.environ.get(
-            "BEDROCK_MODEL_ID", "anthropic.claude-sonnet-4-6-v1:0"
+            "BEDROCK_MODEL_ID", "global.anthropic.claude-sonnet-4-6"
         )
         region = region or os.environ.get("AWS_REGION", "ap-south-1")
         self._client = boto3.client("bedrock-runtime", region_name=region)

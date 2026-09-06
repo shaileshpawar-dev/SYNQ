@@ -25,7 +25,7 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [189 tests passing](#verified-locally), 2 skipped, [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a fixed [stored-XSS](#security) and other release-readiness findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [208 tests passing](#verified-locally), 2 skipped, [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
 
 ## Quickstart (Docker Compose, verified)
 
@@ -76,11 +76,118 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests/ -v` — **189 passed, 2 skipped** (the 2 skip
+Run tests: `pytest tests/ -v` — **208 passed, 2 skipped** (the 2 skip
 only on this Windows/Python 3.13 dev machine, where the embedded-
 Postgres test dependency has no wheel; see ["Dev environment
 notes"](#dev-environment-notes)). No external services required
 either way. Lint: `ruff check app tests` — clean.
+
+## Try it yourself
+
+Three ways to see SYNQ actually run, from least to most setup:
+
+### 1. Local demo script — zero setup, zero API keys
+
+```bash
+pip install -r requirements.txt
+python scripts/demo.py
+python scripts/demo.py "Compare event sourcing and CRUD for an order management system"
+```
+
+[`scripts/demo.py`](scripts/demo.py) calls the real pipeline
+(`app/core/graph.py:run_pipeline`) directly — no server, no Docker — and
+prints every stage as it happens: planning, which agents ran and what
+they found, evidence and fusion clusters, verification, **which
+inference path actually ran** (it deliberately clears any LLM API key
+first, so this is guaranteed to show the labeled deterministic
+fallback, never disguised as real Claude/Gemini output), reflection,
+the final report, real evaluation metrics, and where the full trace
+persisted. It's the fastest way to see the entire architecture work
+end-to-end.
+
+### 2. The async HTTP API — the actual documented workflow
+
+Using the real endpoints in [`app/api/main.py`](app/api/main.py), not
+an illustrative one:
+
+```
+POST /research                    → 202 Accepted, {run_id, status: "queued"}, in well under a second
+        │
+        ▼
+GET /research/{run_id}/status     → poll until status == "completed" (or "failed")
+        │
+        ▼
+GET /research/{run_id}/report     → final_report_markdown, confidence, reasoning_model_used
+GET /research/{run_id}/evidence   → every evidence item, cited, with a supporting/contradicting/neutral stance
+GET /research/{run_id}/metrics    → the 8-metric evaluation layer + cumulative token/cost usage
+GET /research/{run_id}/trace      → full per-node timing + every agent/tool/LLM call this run made
+GET /stats                        → cross-run aggregates: completion rate, verification pass rate,
+                                     avg confidence/evidence/latency, real-vs-fallback inference rate
+```
+
+Concretely (see the [Quickstart](#quickstart-docker-compose-verified)
+above for the Docker Compose version of the same sequence):
+
+```bash
+uvicorn app.api.main:app --reload
+
+curl -X POST localhost:8000/research -H 'content-type: application/json' \
+  -d '{"query": "Compare vector databases, knowledge graphs, and relational stores for RAG, and recommend one"}'
+# {"run_id": "a1b2c3d4e5", "status": "queued", ...}
+
+curl localhost:8000/research/a1b2c3d4e5/status     # poll until "completed"
+curl localhost:8000/research/a1b2c3d4e5/report
+curl localhost:8000/research/a1b2c3d4e5/evidence
+curl localhost:8000/research/a1b2c3d4e5/metrics
+curl localhost:8000/research/a1b2c3d4e5/trace
+curl localhost:8000/stats
+```
+
+`/research/{run_id}` (no suffix) also returns the complete pipeline
+state in one call if you don't need the split-out views, and
+`/dashboard` renders all of the above as a live, auto-refreshing page.
+
+### 3. What actually happens when you submit a query
+
+A concrete walkthrough, using real output from `python scripts/demo.py`
+for the query *"Compare vector databases, knowledge graphs, and
+relational databases for enterprise RAG, and recommend one"* — every
+number below came from one real run, not illustrative filler:
+
+1. **Planning** — the query is classified (`comparison` intent,
+   recommendation requested), and the planner selects 6 of 7 specialist
+   agents relevant to that intent (skipping `math_agent`, which only
+   makes sense for quantitative questions).
+2. **Agent execution** — all 6 agents run concurrently
+   (`asyncio.gather`, not sequentially): the local research/knowledge
+   corpus (hybrid BM25+vector search), a live GitHub repository search,
+   a graph traversal over the local knowledge graph, and a live arXiv
+   paper search all returned real evidence in this run; web search
+   returned none (no `ANTHROPIC_API_KEY` configured for that one).
+3. **Evidence & fusion** — 13 individual evidence items were gathered
+   and clustered into 4 content-derived groups (e.g. "Vector / Index,"
+   "Graph / Arxiv") — the cluster labels are computed from the
+   evidence's own keywords, not a fixed taxonomy — with cross-source
+   agreement detected and cited on every cluster.
+4. **Verification** — every claim in the reasoning output was checked
+   against the retrieved evidence pool; this run passed with zero
+   retry loops.
+5. **Reasoning** — no LLM key was configured, so this ran the labeled
+   deterministic template (`reasoning_model_used =
+   "template:deterministic"`) rather than a live Claude/Gemini call —
+   stated plainly in the output, never disguised.
+6. **Reflection** — a final confidence score (0.75 in this run) derived
+   from real signals: cross-source agreement found, evidence volume,
+   and any gaps (e.g. "fewer than 3 architectures compared" if that
+   applied).
+7. **Report** — a structured markdown report: executive summary,
+   comparison table, recommendation rationale, evidence detail,
+   verification status, reflection, and references — assembled from
+   the real pipeline state, not templated prose with numbers dropped in.
+8. **Metrics & trace** — 8 real evaluation scores (faithfulness 1.0,
+   citation accuracy, retrieval quality 0.83, planning efficiency 0.9,
+   ...) plus per-node latency and a persisted trace queryable by
+   `run_id` afterward.
 
 ## Architecture (current)
 
@@ -120,7 +227,9 @@ the same way. Every node's timing is captured
 accounting"](#performance-optimization)), and every tool call is traced
 (`ToolCallRecord`, with secrets redacted). The full trace persists to
 SQLite and is served by `/research/{run_id}/trace`, `/runs`, and
-`/dashboard`.
+`/dashboard`; `GET /stats` aggregates across runs (completion rate,
+verification pass rate, real-vs-fallback inference rate) from that same
+stored data — see ["Try it yourself"](#try-it-yourself).
 
 Two stages worth calling out specifically, since they're the most
 recent additions:
@@ -164,9 +273,10 @@ and-unit-tested-only.
 | Context-selection optimization (deterministic evidence budgeting for reasoning calls) | ✅ Real, tested, benchmarked against a live Gemini run — `app/core/context_selection.py` |
 | Selective Tree-of-Thoughts + Debate | ✅ Real, tested, branch-specific context selection (each branch scores evidence against its own lead cluster, not a shared full dump) |
 | Adaptive planner (intent-dependent agent selection) | ✅ Real, tested — `app/core/planner.py` |
-| FastAPI service — `/research` (async, 202+background), `/research/{run_id}` (+`/status`,`/report`,`/evidence`,`/metrics`,`/trace`), `/health`, `/runs`, `/dashboard` | ✅ Real, tested, all target-spec endpoints present |
+| FastAPI service — `/research` (async, 202+background), `/research/{run_id}` (+`/status`,`/report`,`/evidence`,`/metrics`,`/trace`), `/health`, `/runs`, `/stats`, `/dashboard` | ✅ Real, tested, all target-spec endpoints present |
 | GitHub Agent | ✅ Real live call to `api.github.com` — can be rate-limited unauthenticated (see below) |
-| Hybrid search, reranker, multi-hop, GraphRAG, parent-child retrieval, context compression | ✅ Real, tested — reranker is lexical, **not neural** (no HF cross-encoder weights fetched; disclosed, not hidden) |
+| Hybrid search, reranker, multi-hop, GraphRAG | ✅ Real, tested, wired into the live retrieval path — reranker is lexical, **not neural** (no HF cross-encoder weights fetched; disclosed, not hidden) |
+| Parent-child retrieval + extractive context compression (`app/core/parent_child.py`) | ⚠️ Real, unit-tested (sentence-level chunking, parent-text lookup, query-relevance scoring all correct) — found during a portfolio audit to be **implemented but never called from the live pipeline**, a documentation mismatch this table previously didn't disclose. Tests added; not yet wired into `HybridRetriever`/`ResearchAgent` |
 | Four-tier memory (working/episodic/semantic/long-term-profile) | ✅ Real, tested — semantic tier merges across runs by concept (support-weighted confidence), retrieved selectively during planning |
 | Evaluation layer — 8 metrics: faithfulness, hallucination_rate, citation_accuracy, retrieval_quality, planning_efficiency, tool_usage_quality, cost_usd, latency_ms | ✅ Real, tested — computed from each run's own claims/evidence/plan/tool-calls/token-usage, never synthetic |
 | Cumulative LLM usage accounting (`llm_calls`, cost/tokens across every call in a run) | ✅ Real, tested — previously only the *last* LLM call's usage was tracked; fixed and regression-tested |
@@ -179,11 +289,11 @@ and-unit-tested-only.
 | WebSearchAgent (Claude server-side web_search) | ⚠️ **Not execution-verified** — no live Anthropic API key exercised against it in this environment; unit-tested against a mocked client only |
 | Vector store: pgvector / Memory store: Postgres | ✅ Adapter code execution-verified against a real (embedded) Postgres 16 + pgvector via `pgserver` in `tests/test_phase4.py`; the `postgres` service in `docker-compose.yml` starts and passes its healthcheck as part of the verified Compose stack, using the same adapter code path |
 | Neo4j | ✅ **Compose service verified running** (starts, passes healthcheck) as part of the verified stack; `Neo4jGraphStore` adapter code itself is written but not yet execution-verified against it (`GRAPH_STORE_BACKEND` defaults to `networkx`) |
-| AWS Bedrock swap-in | ⚠️ Real code against boto3's documented request/response shape, unit-tested with a mocked client. **Not execution-verified against a live AWS account** |
+| AWS Bedrock swap-in | ⚠️ Deployed for real on ECS (`/health` reports `active_llm = "bedrock:global.anthropic.claude-sonnet-4-6"`), IAM correctly grants both `foundation-model` and `inference-profile` resources, model ID fixed to a real invocable inference profile — **but live inference is currently blocked by this AWS account's Bedrock model access, not by anything in this codebase.** See ["AWS deployment"](#aws-deployment-ecs-fargate) for the full diagnosis |
 | Google Gemini swap-in (`LLM_BACKEND=gemini`) | ✅ **Live-verified in Docker and in Docker Compose** — real `POST /research` runs, in the built image and in the full Compose stack, with a real `GEMINI_API_KEY`, produced reports with `reasoning_model_used = "gemini:gemini-3.6-flash"` and non-zero `cost_usd`. Built against the current official `google-genai` SDK (v2.20.0), not the deprecated `google-generativeai` package |
 | Docker build | ✅ **Verified** — `docker build` / the `app` service in `docker compose up --build` complete successfully |
 | Docker Compose (app + postgres/pgvector + neo4j) | ✅ **Verified locally** — all three services start and pass their healthchecks; env vars (including `GEMINI_API_KEY`/`GEMINI_MODEL`) are correctly forwarded from `.env` into the `app` container |
-| Terraform / ECS / RDS / ALB+ACM / Autoscaling / Bedrock IAM | ✅ `terraform fmt` + `init` + `validate` all pass against the real `hashicorp/aws` provider schema. **`terraform plan`/`apply` were never run — no AWS account is provisioned against this configuration, and actual AWS deployment remains unverified** |
+| Terraform / ECS / RDS / ALB / CloudWatch / Bedrock IAM | ✅ **Fully applied against a real AWS account** (`fmt`/`init`/`validate`/`plan`/`apply` all run for real, `ap-south-1`) — ECS Fargate service running 1/1, RDS PostgreSQL 16.15 available, ALB target healthy, `/ecs/airw-api` CloudWatch log group receiving real logs. See ["AWS deployment"](#aws-deployment-ecs-fargate) |
 | Neo4j (managed, in Terraform) | Deliberately not a Terraform resource — no first-class AWS provider support; Neo4j Aura or self-hosted EC2, documented in `infra/main.tf`, not provisioned |
 | CI (GitHub Actions) | ✅ Test/lint/docker-build/terraform-validate jobs run for real once pushed. Manual-only `deploy` job — correctly written but will fail until AWS OIDC + Terraform secrets are configured |
 
@@ -234,13 +344,101 @@ target was reasoning-context size, not output length, and quality was
 checked, not assumed from the token count alone: `tests/test_context_
 selection.py` (24 tests) covers relevance scoring, the contradiction-
 preservation guarantee, source-diversity guarantee, budget enforcement,
-and dedup correctness; the full 189-test suite (including citation-
+and dedup correctness; the full test suite (including citation-
 accuracy, faithfulness, and Tree-of-Thoughts/Debate regression tests)
 passes unchanged after the optimization.
 
 Tunable via env vars (documented in `.env.example`):
 `TOT_MAX_EVIDENCE_ITEMS` (default 6), `TOT_MAX_CONTEXT_CHARS` (default
 4000), `DEBATE_MAX_EVIDENCE_ITEMS` (default 4).
+
+## AWS deployment (ECS Fargate)
+
+SYNQ runs on real AWS infrastructure in `ap-south-1`, provisioned by
+`infra/main.tf` and verified against the live account (account ID and
+other identifiers intentionally omitted here) — this isn't a
+Terraform-validated-but-never-applied scaffold:
+
+- **ECS Fargate**: cluster + service running, desired/running = 1/1.
+- **RDS**: PostgreSQL 16.15, `available`.
+- **ALB**: target group healthy, `/health` returns `200`.
+- **CloudWatch**: `/ecs/airw-api` log group receiving real container logs.
+- **IAM**: task role scoped to `bedrock:InvokeModel`/
+  `InvokeModelWithResponseStream` on both the `foundation-model` and
+  `inference-profile` resource types (see the Bedrock section below for
+  why both are needed); execution role scoped to pulling the image and
+  reading exactly one Secrets Manager secret.
+- **Terraform**: `fmt`/`init`/`validate`/`plan`/`apply` all run for
+  real against this account — not just `validate`.
+
+`GRAPH_STORE_BACKEND=networkx` is a **deliberate choice for this
+deployment, not a fallback for a broken Neo4j**: `NetworkXGraphStore` is
+seeded once from a fixed local corpus at task startup
+(`_ensure_corpus_seeded` in `app/core/graph.py`) and never accumulates
+request-time state, so there is nothing that needs to survive an ECS
+task restart — an in-memory graph is exactly as durable as this
+workload requires. `Neo4jGraphStore` remains real, written, adapter
+code (`app/adapters/graph_store.py`) for when a workload actually needs
+persisted graph state; deploying a Neo4j server for this one is
+unnecessary infrastructure this project deliberately didn't add.
+
+**A real incident, found and fixed on this exact deployment**:
+`infra/main.tf` originally hardcoded `GRAPH_STORE_BACKEND = "neo4j"` —
+inconsistent with every other backend selector in the same file (which
+are all `var.*`-driven with a safe default) — with no Neo4j server
+anywhere in the account and no `NEO4J_URI` wired up. The first real
+`/research` run failed with `Couldn't connect to localhost:7687`
+(`Neo4jGraphStore`'s default when unconfigured). Fixed by making
+`graph_store_backend` a proper Terraform variable defaulting to
+`"networkx"`, exactly matching the pattern the other backends already
+used — the bug was the inconsistency, not the choice of backend.
+
+### Bedrock: correctly wired, blocked by account-level access
+
+Getting live Claude-via-Bedrock inference working on this deployment
+surfaced two more real, sequential issues — both fixed — and one
+that isn't fixable from inside this codebase at all:
+
+1. **Wrong model identifier.** `BedrockLLM`'s default,
+   `anthropic.claude-sonnet-4-6-v1:0`, isn't a real invocable Bedrock
+   resource in this account — confirmed via
+   `aws bedrock get-foundation-model-availability`, whose
+   `inferenceTypesSupported` for this model returns `INFERENCE_PROFILE`
+   only. Fixed the default to `global.anthropic.claude-sonnet-4-6`, the
+   real inference-profile ID (`aws bedrock get-inference-profile`
+   confirmed its full ARN).
+2. **Missing IAM resource type.** Routing a call through an inference
+   profile targets a different IAM resource ARN (`inference-profile/...`)
+   than the underlying model it routes to (`foundation-model/...`) —
+   the original policy only granted the latter. Fixed by adding the
+   `inference-profile` resource to `airw_bedrock_invoke`.
+3. **Account-level Bedrock model access is not granted.** After both
+   fixes, a direct `aws bedrock-runtime invoke-model` call — run with
+   the deployer's own IAM credentials, bypassing the ECS task role
+   entirely, to rule out an IAM problem — still returned
+   `ValidationException: Operation not allowed`. Diagnosed precisely,
+   not guessed at: `aws bedrock get-foundation-model-availability`
+   reports `authorizationStatus: NOT_AUTHORIZED` for **every** model
+   tested, including Amazon's own first-party `amazon.nova-micro-v1:0`
+   — ruling out an Anthropic-specific gate. The official self-service
+   API for requesting access
+   (`bedrock:PutUseCaseForModelAccess`) was also tried, submitted with
+   only truthful project information, and rejected outright:
+   `Your account is not authorized to perform this action... create a
+   support case`. This is a real AWS account-level restriction that
+   only AWS Support can lift — not a code defect, not a Terraform gap,
+   and not something a different model ID or IAM policy can route
+   around (confirmed by testing Anthropic, Amazon Nova, Cohere, and
+   Mistral models — all identically blocked).
+
+Until that's resolved, `/research` on this deployment completes
+successfully end-to-end (real evidence, real report, real evaluation
+scores) but reasoning correctly falls back to the labeled deterministic
+template — `reasoning_model_used` says so explicitly, never disguised
+as real Claude output. This project treats "the pipeline degrades
+honestly when a dependency is unavailable" as itself a real feature,
+not a consolation prize — see ["Why some things are stubs, not
+fakes"](#why-some-things-are-stubs-not-fakes).
 
 ## Security
 
@@ -284,6 +482,24 @@ Tunable via env vars (documented in `.env.example`):
   presence/length, never the value — a concrete reminder of why secret-
   bearing command output should always be redacted before display, not
   just before commit.
+- **Terraform state was one `git add -A` away from leaking two real
+  secrets.** `infra/terraform.tfstate` stores every resource attribute
+  in plaintext regardless of a variable's `sensitive` flag in `.tf` —
+  that flag only masks CLI/plan output, not the state file itself. This
+  repo's state includes the real Anthropic API key
+  (`aws_secretsmanager_secret_version`) and the RDS master password,
+  and `*.tfstate` was missing from `.gitignore` entirely. Fixed —
+  `.gitignore` now excludes `*.tfstate*` and `.terraform/` from any
+  directory.
+- **Docker container ran as root.** No `USER` directive existed.
+  Added a dedicated non-root user; ownership of everything it needs is
+  scoped to it via `chown` before switching.
+- **Unbounded API input.** `POST /research`'s `query`/`user_id` had no
+  length limit, so a multi-megabyte request body would flow unbounded
+  into tokenization, retrieval, and every LLM prompt built downstream.
+  Added `max_length` constraints (4000/200 chars, a clean `422` on
+  violation), with regression tests for empty, whitespace-only, and
+  oversized input.
 
 ## Verified locally
 
@@ -304,24 +520,27 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests/ -v` — **189 passed, 2 skipped**.
+- `pytest tests/ -v` — **208 passed, 2 skipped**.
 - `ruff check app tests` — clean.
-- `terraform fmt -check` / `terraform init -backend=false` / `terraform
-  validate` — all pass against the real `hashicorp/aws` provider
-  schema (a standalone terraform binary, no Docker/package-manager
-  install needed).
+- `terraform fmt` / `init` / `validate` / `plan` / `apply` — all run
+  for real against a live AWS account in `ap-south-1`, not just
+  `validate`. ECS 1/1, RDS `available`, ALB target healthy, `/health`
+  returns `200` — see ["AWS deployment"](#aws-deployment-ecs-fargate).
+- `docker build` locally with the hardened (non-root) Dockerfile,
+  followed by a real container run and a full `/research` request
+  polled to completion — report, evidence, and metrics all present,
+  `reasoning_model_used = "template:deterministic"` (no LLM key set in
+  that check, correctly labeled, not disguised as real inference).
 
 ## What's still not done
 
 Tracked honestly rather than left implicit:
 
-- **AWS deployment**: Terraform is real-validated (`fmt`/`init`/
-  `validate` all pass), but `plan`/`apply` were never run — no AWS
-  account is provisioned against this configuration, so actual AWS
-  deployment is unverified.
-- **AWS Bedrock**: written against boto3's documented request/response
-  shape and unit-tested with a mocked client, but not execution-
-  verified against a live AWS account.
+- **AWS Bedrock live inference**: the deployment, IAM policy, and model
+  ID are all correct (see ["AWS deployment"](#aws-deployment-ecs-fargate)
+  for how that was verified) — the sole remaining blocker is this AWS
+  account's Bedrock model access, which is not granted and requires an
+  AWS Support case to resolve. Not a code, IAM, or Terraform gap.
 - **WebSearchAgent**: not execution-verified with a live Anthropic API
   key — unit-tested against a mocked client only.
 - **GitHub search**: real live calls work, but unauthenticated
@@ -335,6 +554,9 @@ Tracked honestly rather than left implicit:
   `Neo4jGraphStore` (the adapter code that would actually read/write
   it) hasn't been execution-verified against it yet — `GRAPH_STORE_
   BACKEND` defaults to the already-verified local NetworkX path.
+- **Parent-child retrieval + context compression** (`app/core/
+  parent_child.py`): real, unit-tested, but not yet wired into the live
+  `HybridRetriever`/agent path — see the status table above.
 
 ## LLM providers
 
@@ -348,7 +570,7 @@ one) is tracked via `PipelineState.llm_calls` and rolled up into
 | Provider | `LLM_BACKEND` | Required env | Verification status |
 |---|---|---|---|
 | Anthropic (direct) | `anthropic` (default) | `ANTHROPIC_API_KEY` | ✅ Real, used throughout this project's own development |
-| AWS Bedrock | `bedrock` | standard AWS credential resolution + `BEDROCK_MODEL_ID`, `AWS_REGION` | ⚠️ Written against boto3's documented shape, mock-tested only — not execution-verified against a live AWS account |
+| AWS Bedrock | `bedrock` | standard AWS credential resolution + `BEDROCK_MODEL_ID`, `AWS_REGION` | ⚠️ Deployed for real on ECS, IAM and model ID both fixed and confirmed correct — blocked only by this AWS account's Bedrock model access (AWS Support case required). See ["AWS deployment"](#aws-deployment-ecs-fargate) |
 | Google Gemini | `gemini` | `GEMINI_API_KEY`, optionally `GEMINI_MODEL` | ✅ **Live-verified in Docker and Docker Compose** — real runs produced `reasoning_model_used = "gemini:gemini-3.6-flash"` with non-zero `cost_usd`. Built against the current official `google-genai` SDK (v2.20.0, not the deprecated `google-generativeai` package) |
 
 Gemini defaults to `gemini-3.6-flash` if `GEMINI_MODEL` is unset.
@@ -480,9 +702,9 @@ contained HTML page, no external CSS/JS dependency.
 not just HCL syntax parsing. Runs as a real CI job
 (`terraform-validate` in `.github/workflows/ci.yml`) and as a pytest
 test that skips gracefully without a `terraform` binary on `PATH`.
-`terraform plan`/`apply` were deliberately not run — no AWS credentials
-are configured, and `apply` requires explicit authorization this
-project hasn't been given.
+`terraform plan`/`apply` were later run for real too, against a live
+AWS account — see ["AWS deployment"](#aws-deployment-ecs-fargate) for
+the running ECS/RDS/ALB/CloudWatch stack that resulted.
 
 ## Release-readiness audit
 
@@ -514,6 +736,35 @@ bounded and relatively rare), and fixing it properly means changing
 `node_timings_ms`'s shape, which ripples through `report.py`/
 `trace_store.py`/`dashboard.py`/`evaluation.py` for a cosmetic-only fix.
 Flagged rather than restructured.
+
+### A later pass: a real nondeterminism bug in evidence clustering
+
+A second hardening pass, prompted by an intermittently failing test
+(`test_cross_run_semantic_memory_retrieval_through_real_pipeline`),
+found something more interesting than a flaky test. `fusion.py`'s
+`_cluster_evidence()` built its "most frequent keyword" tie-break from
+a raw Python `set`, and `Counter.most_common()` breaks ties by
+insertion order — which for a `set` depends on Python's per-process
+hash randomization (`PYTHONHASHSEED`). **Proved it directly**: the
+exact same evidence, fed to the exact same function, produced the
+cluster label `"Stored / Graph"` under one hash seed and
+`"Stored / Triples"` under another — a real reproducibility bug, not a
+test artifact, since a re-encountered concept's semantic-memory
+retrieval (and, more broadly, any cluster label anywhere downstream)
+could legitimately differ across process restarts for byte-identical
+input. Fixed by sorting keyword sets before feeding them to
+`Counter.update()`; verified deterministic across 5 different hash
+seeds afterward, with a subprocess-based regression test
+(`tests/test_phase6.py::test_fusion_clustering_is_deterministic_across_process_hash_seeds`)
+that actually varies `PYTHONHASHSEED` rather than asserting against a
+single process's incidental behavior.
+
+Same pass also closed: `infra/terraform.tfstate` missing from
+`.gitignore` (see ["Security"](#security)), the Docker image running
+as root, unbounded `POST /research` input, and `app/core/parent_child.py`
+being real, working, dead code with a README claim that overstated it
+(see the status table above) — the last one closed with tests, not yet
+with pipeline wiring.
 
 ## Dev environment notes
 
@@ -587,10 +838,10 @@ app/
   tools/      # Tool registry: calculator, python_execute, sql_execute, vector_search,
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
-tests/        # pytest suite — 189 passed, 2 skipped (Postgres integration tests, platform-dependent —
+tests/        # pytest suite — 208 passed, 2 skipped (Postgres integration tests, platform-dependent —
               # see "Dev environment notes"); no Docker/cloud services required to run it
-infra/        # Terraform draft (ECS/RDS/ALB+ACM/autoscaling/Secrets Manager/Bedrock IAM) —
-              # fmt/init/validate all pass against the real AWS provider; plan/apply unrun
+infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
+              # real AWS account (see "AWS deployment"), not just validated
 docker-compose.yml   # app + postgres/pgvector + neo4j — verified locally (see "Verified locally")
 requirements-dev.txt # test-only deps: pgserver (embedded Postgres), python-hcl2 + pyyaml (real IaC syntax validation)
 ```

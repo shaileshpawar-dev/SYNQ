@@ -1,15 +1,14 @@
-# PHASE 4 SCAFFOLD — NOT YET APPLIED OR VALIDATED.
+# SYNQ AWS ECS/Fargate deployment.
 #
-# This is a starting skeleton for deploying the containerized app to
-# AWS ECS Fargate, matching the target architecture's Docker/AWS/ECS
-# deployment goal. It has not been run against a real AWS account from
-# this environment (no AWS credentials/reachable endpoints in the build
-# sandbox). Treat every resource below as a draft to review, fill in
-# (VPC/subnet ids, ECR repo, secrets), and `terraform plan` yourself
-# before `apply`.
+# This configuration has been validated with Terraform and applied against
+# the target AWS account in ap-south-1. Account-specific values (VPC, subnets,
+# ECR image, and sensitive credentials) are supplied outside this file via
+# terraform.tfvars / TF_VAR_* and AWS credential resolution.
+# Review the plan before future applies.
 
 terraform {
   required_version = ">= 1.5"
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -56,6 +55,7 @@ resource "aws_ecs_cluster" "airw" {
 # actually uses LLM_BACKEND=bedrock; harmless but unnecessary otherwise.
 resource "aws_iam_role" "airw_task_role" {
   name = "airw-ecs-task-role"
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -66,15 +66,30 @@ resource "aws_iam_role" "airw_task_role" {
   })
 }
 
+data "aws_caller_identity" "current" {}
+
 resource "aws_iam_role_policy" "airw_bedrock_invoke" {
   name = "airw-bedrock-invoke"
   role = aws_iam_role.airw_task_role.id
+
+  # Newer Claude models on Bedrock in this account (e.g. Sonnet 4.6) are
+  # INFERENCE_PROFILE-only — invoke_model against the bare foundation-model
+  # id fails validation; the app must call through an inference profile
+  # (e.g. "global.anthropic.claude-sonnet-4-6") instead. That targets a
+  # separate `inference-profile` resource type from the underlying
+  # `foundation-model` resource it routes to, so both need to be granted —
+  # the foundation-model resource with a wildcard region (profiles can
+  # route across regions) and the inference-profile resource scoped to
+  # this account.
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect   = "Allow"
-      Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-      Resource = "arn:aws:bedrock:${var.aws_region}::foundation-model/anthropic.*"
+      Effect = "Allow"
+      Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+      Resource = [
+        "arn:aws:bedrock:*::foundation-model/anthropic.*",
+        "arn:aws:bedrock:*:${data.aws_caller_identity.current.account_id}:inference-profile/*",
+      ]
     }]
   })
 }
@@ -82,6 +97,7 @@ resource "aws_iam_role_policy" "airw_bedrock_invoke" {
 # Execution role: what ECS itself needs (pull image, read secrets, write logs).
 resource "aws_iam_role" "airw_execution_role" {
   name = "airw-ecs-execution-role"
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -100,6 +116,7 @@ resource "aws_iam_role_policy_attachment" "airw_execution_managed" {
 resource "aws_iam_role_policy" "airw_execution_secrets" {
   name = "airw-read-secrets"
   role = aws_iam_role.airw_execution_role.id
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -108,6 +125,13 @@ resource "aws_iam_role_policy" "airw_execution_secrets" {
       Resource = [aws_secretsmanager_secret.anthropic_api_key.arn]
     }]
   })
+}
+
+# ECS uses this log group via the awslogs driver. Create it explicitly so
+# tasks can start successfully instead of failing during log-stream setup.
+resource "aws_cloudwatch_log_group" "airw_api" {
+  name              = "/ecs/airw-api"
+  retention_in_days = 7
 }
 
 resource "aws_ecs_task_definition" "airw_api" {
@@ -124,18 +148,25 @@ resource "aws_ecs_task_definition" "airw_api" {
       name         = "airw-api"
       image        = var.container_image
       portMappings = [{ containerPort = 8000, protocol = "tcp" }]
+
       environment = [
         { name = "VECTOR_STORE_BACKEND", value = var.vector_store_backend },
         { name = "MEMORY_STORE_BACKEND", value = var.memory_store_backend },
-        { name = "GRAPH_STORE_BACKEND", value = "neo4j" },
+        { name = "GRAPH_STORE_BACKEND", value = var.graph_store_backend },
         { name = "LLM_BACKEND", value = var.llm_backend },
         { name = "POSTGRES_DSN", value = var.postgres_dsn },
       ]
+
       secrets = [
-        { name = "ANTHROPIC_API_KEY", valueFrom = aws_secretsmanager_secret.anthropic_api_key.arn }
+        {
+          name      = "ANTHROPIC_API_KEY"
+          valueFrom = aws_secretsmanager_secret.anthropic_api_key.arn
+        }
       ]
+
       logConfiguration = {
         logDriver = "awslogs"
+
         options = {
           "awslogs-group"         = "/ecs/airw-api"
           "awslogs-region"        = var.aws_region
@@ -152,6 +183,21 @@ variable "vector_store_backend" {
 
 variable "memory_store_backend" {
   default = "sqlite" # set to "postgres" once Postgres is provisioned and reachable
+}
+
+variable "graph_store_backend" {
+  # NetworkXGraphStore is in-memory and re-seeded from a fixed local
+  # corpus on every task start (see app/core/graph.py:_ensure_corpus_seeded)
+  # — it holds no state that needs to survive an ECS task restart, so
+  # there's nothing lost by it being ephemeral. Neo4jGraphStore is written
+  # against the real driver but has no server deployed anywhere in this
+  # configuration; setting this to "neo4j" without also deploying and
+  # wiring NEO4J_URI/NEO4J_PASSWORD to a real reachable Neo4j instance
+  # makes the app try to connect to localhost:7687 inside the container
+  # and fail every /research run at the run_agents stage. Only change
+  # this to "neo4j" once a real Neo4j server is provisioned and its
+  # connection details are added to this task definition's environment.
+  default = "networkx"
 }
 
 variable "llm_backend" {
@@ -189,7 +235,10 @@ resource "aws_ecs_service" "airw_api" {
     container_port   = 8000
   }
 
-  depends_on = [aws_lb_listener.airw_api]
+  depends_on = [
+    aws_lb_listener.airw_api,
+    aws_cloudwatch_log_group.airw_api,
+  ]
 }
 
 resource "aws_lb" "airw_api" {
@@ -233,17 +282,11 @@ variable "vpc_id" {
 }
 
 # ---------------------------------------------------------------------------
-# Security groups (Phase 6 fix)
+# Security groups
 #
-# An earlier draft of this file pointed the ALB, the ECS task, AND the RDS
-# instance at the same var.vpc_security_group_id. That doesn't actually
-# work as real infrastructure: the ALB needs inbound 80/443 open to the
-# internet, the ECS task should only accept 8000 from the ALB (not from
-# the internet directly), and RDS should only accept 5432 from the ECS
-# task. Reusing one group for all three either over-exposes the task/DB
-# to the internet or under-permits the ALB->task->DB chain, depending on
-# how you'd filled in the shared group's rules. Split into three,
-# self-referencing where it matters.
+# ALB: internet -> 80/443
+# ECS: ALB -> 8000
+# RDS: ECS -> 5432
 # ---------------------------------------------------------------------------
 
 resource "aws_security_group" "alb" {
@@ -257,12 +300,14 @@ resource "aws_security_group" "alb" {
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
+
   ingress {
     from_port   = 443
     to_port     = 443
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
+
   egress {
     from_port   = 0
     to_port     = 0
@@ -282,11 +327,12 @@ resource "aws_security_group" "task" {
     protocol        = "tcp"
     security_groups = [aws_security_group.alb.id]
   }
+
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"] # needed for api.anthropic.com / api.github.com / etc. egress
+    cidr_blocks = ["0.0.0.0/0"]
   }
 }
 
@@ -304,17 +350,7 @@ resource "aws_security_group" "db" {
 }
 
 # ---------------------------------------------------------------------------
-# RDS Postgres + pgvector (Phase 5 addition)
-#
-# Verified against AWS's own release notes (aws.amazon.com/about-aws/
-# whats-new/2024/11/amazon-rds-for-postgresql-pgvector-080, checked
-# 2026-08-25): pgvector 0.8.0+ requires PostgreSQL 16.5 or higher on RDS
-# (16.4 does NOT qualify — an earlier draft of this file had 16.4, which
-# would have silently landed on an older pgvector; fixed to 16.8 below
-# for margin above the 16.5 floor). Still draft/unapplied: needs real
-# subnet/security-group values and hasn't been run against an account.
-# `CREATE EXTENSION vector;` still needs to be run once against the
-# resulting DB — RDS provisions the instance, not the extension.
+# RDS Postgres + pgvector
 # ---------------------------------------------------------------------------
 
 variable "db_subnet_group_subnet_ids" {
@@ -338,8 +374,8 @@ resource "aws_db_subnet_group" "airw" {
 resource "aws_db_instance" "airw_postgres" {
   identifier                = "airw-postgres"
   engine                    = "postgres"
-  engine_version            = "16.8"         # >= 16.5 required for pgvector 0.8.0+ on RDS — see note above
-  instance_class            = "db.t4g.micro" # right-size for real load before going to production
+  engine_version            = "16.15"
+  instance_class            = "db.t4g.micro"
   allocated_storage         = 20
   db_name                   = "airw"
   username                  = "airw"
@@ -351,24 +387,12 @@ resource "aws_db_instance" "airw_postgres" {
   final_snapshot_identifier = "airw-postgres-final"
 }
 
-# Build POSTGRES_DSN for the task definition from the RDS output instead
-# of the placeholder var.postgres_dsn, once this resource is in use:
-#   postgres_dsn = "postgresql://airw:${var.rds_master_password}@${aws_db_instance.airw_postgres.address}:5432/airw"
+# ---------------------------------------------------------------------------
+# Neo4j
+# ---------------------------------------------------------------------------
 
-# ---------------------------------------------------------------------------
-# Neo4j (Phase 5 note, not a resource)
-#
-# Neo4j has no first-class AWS Terraform resource — it's either (a) Neo4j
-# Aura, a managed SaaS provisioned via Neo4j's own console/API (out of
-# scope for the `aws` provider; use the `neo4j` Aura API or their
-# Terraform provider — https://neo4j.com/docs/aura/platform/api/
-# — separately), or (b) self-hosted on an EC2 instance (a much bigger
-# resource than fits this draft — networking, EBS-backed data volume,
-# systemd unit, and the JVM heap sizing that Neo4j actually needs to run
-# well). Neither is included here because both need account-specific
-# decisions (Aura org/project, or EC2 instance sizing) this sandbox can't
-# make for you. Point NEO4J_URI/NEO4J_PASSWORD at whichever you choose.
-# ---------------------------------------------------------------------------
+# Neo4j is managed separately (Aura or self-hosted) and is not provisioned
+# by this AWS provider configuration.
 
 # ---------------------------------------------------------------------------
 # HTTPS / ACM (optional — only created if var.domain_name is set)
@@ -390,6 +414,7 @@ resource "aws_acm_certificate" "airw_api" {
   count             = var.domain_name != "" ? 1 : 0
   domain_name       = var.domain_name
   validation_method = "DNS"
+
   lifecycle {
     create_before_destroy = true
   }
@@ -403,6 +428,7 @@ resource "aws_route53_record" "airw_api_cert_validation" {
       value = dvo.resource_record_value
     }
   } : {}
+
   zone_id = var.route53_zone_id
   name    = each.value.name
   type    = each.value.type
@@ -431,7 +457,7 @@ resource "aws_lb_listener" "airw_api_https" {
 }
 
 # ---------------------------------------------------------------------------
-# Autoscaling (Phase 5 addition) — target-tracking on ECS service CPU
+# Autoscaling
 # ---------------------------------------------------------------------------
 
 variable "min_capacity" {
@@ -461,6 +487,7 @@ resource "aws_appautoscaling_policy" "airw_api_cpu" {
     predefined_metric_specification {
       predefined_metric_type = "ECSServiceAverageCPUUtilization"
     }
+
     target_value       = 60.0
     scale_in_cooldown  = 120
     scale_out_cooldown = 60
@@ -473,19 +500,14 @@ output "alb_dns_name" {
 }
 
 output "rds_endpoint" {
-  description = "Use with rds_master_password to build POSTGRES_DSN, or run CREATE EXTENSION vector via psql"
+  description = "Use with rds_master_password to build POSTGRES_DSN"
   value       = aws_db_instance.airw_postgres.address
 }
 
 # ---------------------------------------------------------------------------
-# STILL NOT DONE (needs account-specific decisions this sandbox can't make,
-# and — for terraform init/plan/apply specifically — needs
-# registry.terraform.io reachability this sandbox's egress list also
-# doesn't allow, so none of this file has been run through even
-# `terraform validate`, only syntax-checked with python-hcl2; see README):
-#   - Remote state backend (S3 + DynamoDB lock table) — see
-#     infra/backend.tf.example; not inlined here because a `backend {}`
-#     block can't be conditional and shouldn't silently assume a bucket
-#     exists.
-#   - `terraform plan`/`apply` executed against a real AWS account.
+# Remaining production hardening / follow-up work
+#
+# - Remote Terraform state backend (S3 + locking)
+# - Neo4j external management
+# - HTTPS/ACM when a real domain is supplied
 # ---------------------------------------------------------------------------

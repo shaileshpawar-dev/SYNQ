@@ -16,6 +16,16 @@ COPY .env.example .env.example
 # In production this is replaced by the Postgres/pgvector services in
 # docker-compose.yml — see VECTOR_STORE_BACKEND / MEMORY_STORE_BACKEND.
 RUN mkdir -p /app/data
+
+# Run as a non-root user. Created after the app/data dirs exist so the
+# chown covers everything the process needs to read/write (the /app/data
+# volume mount point included) — without this the container ran as root
+# with no reason to, in an ECS/Fargate deployment that has no other
+# process-isolation boundary of its own.
+RUN groupadd --system synq && useradd --system --gid synq --home-dir /app --no-create-home synq \
+    && chown -R synq:synq /app
+USER synq
+
 VOLUME ["/app/data"]
 
 EXPOSE 8000

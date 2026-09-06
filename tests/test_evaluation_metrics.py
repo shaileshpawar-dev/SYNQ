@@ -424,3 +424,74 @@ def test_dashboard_renders_new_evaluation_metrics():
         assert field in DASHBOARD_HTML, f"dashboard doesn't reference {field}"
     # Heuristic metrics must say so in the UI, not just in code comments.
     assert "heuristic" in DASHBOARD_HTML.lower()
+
+
+# ---------------------------------------------------------------------------
+# Fleet stats — cross-run aggregation (portfolio-audit addition). Pure
+# aggregation over already-stored ResearchJob.result data; no new
+# instrumentation, so these tests build ResearchJob fixtures directly
+# rather than running the full pipeline.
+# ---------------------------------------------------------------------------
+
+from app.core.models import JobStatus, ResearchJob  # noqa: E402
+
+
+def _job(status: JobStatus, **result_fields) -> ResearchJob:
+    result = None
+    if result_fields or status == JobStatus.COMPLETED:
+        result = {
+            "confidence": 0.8, "verification": {"all_claims_supported": True},
+            "evidence": [{"claim": "a"}, {"claim": "b"}],
+            "eval_scores": {"latency_ms": 1000},
+            "reasoning_model_used": "template:deterministic",
+            **result_fields,
+        }
+    return ResearchJob(run_id="r", query="q", status=status, result=result)
+
+
+def test_fleet_stats_empty_returns_none_averages_not_fabricated():
+    stats = evaluation.compute_fleet_stats([])
+    assert stats["total_runs"] == 0
+    assert stats["completion_rate"] is None
+    assert stats["avg_confidence"] is None
+
+
+def test_fleet_stats_completion_rate_excludes_in_progress():
+    jobs = [_job(JobStatus.COMPLETED), _job(JobStatus.FAILED), _job(JobStatus.QUEUED)]
+    stats = evaluation.compute_fleet_stats(jobs)
+    assert stats["total_runs"] == 3
+    assert stats["completed"] == 1
+    assert stats["failed"] == 1
+    assert stats["in_progress"] == 1
+    assert stats["completion_rate"] == 0.5  # 1 completed / (1 completed + 1 failed)
+
+
+def test_fleet_stats_verification_pass_rate_and_confidence():
+    jobs = [
+        _job(JobStatus.COMPLETED, confidence=0.9, verification={"all_claims_supported": True}),
+        _job(JobStatus.COMPLETED, confidence=0.5, verification={"all_claims_supported": False}),
+    ]
+    stats = evaluation.compute_fleet_stats(jobs)
+    assert stats["avg_confidence"] == 0.7
+    assert stats["verification_pass_rate"] == 0.5
+
+
+def test_fleet_stats_real_llm_inference_rate_distinguishes_fallback():
+    jobs = [
+        _job(JobStatus.COMPLETED, reasoning_model_used="gemini:gemini-3.6-flash"),
+        _job(JobStatus.COMPLETED, reasoning_model_used="template:deterministic"),
+        _job(JobStatus.COMPLETED, reasoning_model_used="template:deterministic (llm call to bedrock failed)"),
+    ]
+    stats = evaluation.compute_fleet_stats(jobs)
+    assert stats["real_llm_inference_rate"] == round(1 / 3, 3)
+
+
+def test_fleet_stats_avg_evidence_and_latency():
+    jobs = [
+        _job(JobStatus.COMPLETED, evidence=[{"claim": "a"}], eval_scores={"latency_ms": 200}),
+        _job(JobStatus.COMPLETED, evidence=[{"claim": "a"}, {"claim": "b"}, {"claim": "c"}],
+             eval_scores={"latency_ms": 400}),
+    ]
+    stats = evaluation.compute_fleet_stats(jobs)
+    assert stats["avg_evidence_count"] == 2.0
+    assert stats["avg_latency_ms"] == 300

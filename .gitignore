@@ -3,6 +3,20 @@ __pycache__/
 .env
 data/
 .pytest_cache/
+.ruff_cache/
 *.egg-info/
 .venv/
-infra/.terraform/
+
+# Terraform: state files store every resource attribute in PLAINTEXT,
+# including ones marked "sensitive" in .tf (that flag only masks CLI/plan
+# output, not the state file itself) — this repo's state includes the
+# real Anthropic API key (aws_secretsmanager_secret_version) and the RDS
+# master password. Must never be committed, from any directory.
+*.tfstate
+*.tfstate.*
+.terraform/
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+*.tfplan
