@@ -274,7 +274,8 @@ node_bump_loop = timed_node("bump_loop")(node_bump_loop)
 
 def node_reflect(state: PipelineState) -> dict:
     result = reflection.reflect(
-        state.reasoning, state.fused_knowledge, state.verification.all_claims_supported
+        state.reasoning, state.fused_knowledge, state.verification.all_claims_supported,
+        unverified_claims=len(state.verification.unsupported_claims),
     )
     return {"reflection": result}
 node_reflect = timed_node("reflect")(node_reflect)

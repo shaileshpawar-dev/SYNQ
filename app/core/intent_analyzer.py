@@ -22,10 +22,19 @@ _KEYWORDS = {
     IntentType.RESEARCH: ["latest", "techniques", "research", "architecture", "approach", "methods"],
 }
 
-_ENTITY_HINTS = [
-    "long-term memory", "memory", "agent", "agents", "enterprise chatbot",
-    "vector database", "knowledge graph", "rag", "fine-tuning",
-]
+MAX_ENTITIES = 6
+
+
+def extract_entities(query: str) -> list[str]:
+    """Topic-neutral key terms from the query itself (review item #25): the
+    old fixed hint list (memory, agent, rag, ...) only ever recognised the
+    original demo domain. Content words, de-duplicated, in query order."""
+    from app.core.relevance import content_terms
+    seen: list[str] = []
+    for term in content_terms(query):
+        if term not in seen:
+            seen.append(term)
+    return seen[:MAX_ENTITIES]
 
 
 def analyze(query: str) -> Intent:
@@ -37,7 +46,7 @@ def analyze(query: str) -> Intent:
             if kw in q:
                 scores[itype] += 1
 
-    entities = [e for e in _ENTITY_HINTS if e in q]
+    entities = extract_entities(query)
 
     ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
     primary, primary_score = ranked[0]

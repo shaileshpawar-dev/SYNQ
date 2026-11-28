@@ -15,6 +15,7 @@ not the tool mechanics.
 
 from __future__ import annotations
 
+import re
 import time
 
 from app.core.models import AgentResult, Evidence, SubTask
@@ -142,18 +143,21 @@ class GraphRAGAgent(BaseAgent):
         out = await registry.execute("graph_search", {"query": query_context, "depth": 2, "limit": 5},
                                       run_id=run_id, task_id=subtask.id, agent=self.name)
         related = out["related"]
+        # #24: the evidence is the linked document's own content (its first
+        # sentence); the traversal path is provenance, kept in source_detail.
+        # Meta-text like "traversal connects this query to X" is not evidence.
         evidence = [
             Evidence(
-                claim=f"Graph traversal connects this query to '{r['title']}' via "
-                      f"shared theme '{r['via_keyword']}' ({r['hop_count']}-hop path).",
+                claim=r["summary"],
                 source="graph_traversal",
-                source_detail=r["title"],
+                source_detail=(f"{r['title']} (graph path via '{r['via_keyword']}', "
+                               f"{r['hop_count']} hop{'s' if r['hop_count'] != 1 else ''})"),
                 confidence=round(max(0.9 - 0.15 * r["hop_count"], 0.4), 2),
                 agent=self.name,
             )
-            for r in related
+            for r in related if r.get("summary")
         ]
-        notes = f"Graph traversal found {len(evidence)} connected architecture(s) within 2 hops."
+        notes = f"Graph traversal found {len(evidence)} connected document(s) within 2 hops."
         return evidence, notes
 
 
@@ -213,29 +217,53 @@ class WebSearchAgent(BaseAgent):
         return evidence, f"Live web search returned {len(evidence)} result(s)."
 
 
+_NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+_RANGE_RE = re.compile(
+    rf"(?:between\s+)?(?P<a>{_NUM})\s*(?P<unit_a>[a-zA-Z%]+)?\s*(?:-|–|—|to|and)\s*(?P<b>{_NUM})\s*(?P<unit>[a-zA-Z%]+)?",
+    re.IGNORECASE,
+)
+
+
+def extract_numeric_ranges(text: str) -> list[tuple[float, float, str]]:
+    """Numeric ranges such as '20-80 ms', '20–80ms', '1,000 to 3,000 ms' or
+    'between 5 and 10 seconds' as (low, high, unit). Unit may be ''."""
+    ranges = []
+    for m in _RANGE_RE.finditer(text or ""):
+        a = float(m.group("a").replace(",", ""))
+        b = float(m.group("b").replace(",", ""))
+        unit = (m.group("unit") or m.group("unit_a") or "").strip()
+        if a == b:
+            continue
+        ranges.append((min(a, b), max(a, b), unit))
+    return ranges
+
+
+def _fmt(x: float) -> str:
+    return f"{x:,.0f}" if x == int(x) else f"{x:,.2f}"
+
+
 class BenchmarkMathAgent(BaseAgent):
-    """Computes benchmark latency estimates via the real calculator tool. The specific
-    expressions here are still illustrative (an internal engineering-note midpoint
-    calculation, same content as the original prototype) — Phase 1's scope is a
-    genuinely general-purpose CalculatorTool reachable via the registry, not a
-    query-parsing math agent; that's a reasonable follow-up, not required for the
-    tool-architecture goal this phase targets."""
+    """Computes midpoints of numeric ranges that appear in the question, via
+    the real calculator tool (review item #23). It works from the query alone
+    (agents run concurrently, so other agents' evidence isn't available yet).
+    No numbers in the question -> no evidence. Nothing is hardcoded."""
     name = "math_agent"
 
     async def _execute(self, subtask: SubTask, query_context: str, registry: ToolRegistry, run_id: str):
-        vector_out = await registry.execute("calculator", {"expression": "(20 + 80) / 2"},
-                                             run_id=run_id, task_id=subtask.id, agent=self.name)
-        reflection_out = await registry.execute("calculator", {"expression": "(1000 + 3000) / 2"},
-                                                  run_id=run_id, task_id=subtask.id, agent=self.name)
-        evidence = [
-            Evidence(
-                claim=f"Computed midpoint latency estimate: vector retrieval "
-                      f"≈{vector_out['value']:.0f}ms, reflection/summarization "
-                      f"pass ≈{reflection_out['value']:.0f}ms per cycle.",
+        ranges = extract_numeric_ranges(query_context)
+        if not ranges:
+            return [], "No numeric ranges in the question; nothing to compute."
+        evidence = []
+        for low, high, unit in ranges[:3]:
+            out = await registry.execute("calculator", {"expression": f"({low} + {high}) / 2"},
+                                          run_id=run_id, task_id=subtask.id, agent=self.name)
+            u = f" {unit}" if unit else ""
+            evidence.append(Evidence(
+                claim=f"The midpoint of the {_fmt(low)}–{_fmt(high)}{u} range in the question is "
+                      f"{_fmt(out['value'])}{u}.",
                 source="computed",
-                source_detail="math_agent via calculator tool, midpoint-of-range over internal benchmark note",
-                confidence=0.75,
+                source_detail="math_agent via calculator tool, from numbers stated in the question",
+                confidence=0.9,
                 agent=self.name,
-            )
-        ]
-        return evidence, "Computed midpoint latency figures from benchmark ranges via the calculator tool."
+            ))
+        return evidence, f"Computed {len(evidence)} midpoint(s) from numeric ranges in the question."

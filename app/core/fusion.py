@@ -146,10 +146,19 @@ def dedupe_evidence(evidence: list[Evidence]) -> list[Evidence]:
     return unique
 
 
+def drop_graph_duplicates(evidence: list[Evidence]) -> list[Evidence]:
+    """#24: GraphRAG now quotes a linked document's own first sentence. When
+    the research/knowledge agents already returned that same document, the
+    graph hit is the same finding, not independent corroboration."""
+    direct_claims = {_normalize(ev.claim) for ev in evidence if ev.source != "graph_traversal"}
+    return [ev for ev in evidence
+            if not (ev.source == "graph_traversal" and _normalize(ev.claim) in direct_claims)]
+
+
 def fuse(topic: str, agent_results: list[AgentResult]) -> FusedKnowledge:
-    all_evidence: list[Evidence] = dedupe_evidence([
+    all_evidence: list[Evidence] = drop_graph_duplicates(dedupe_evidence([
         ev for res in agent_results if res.success for ev in res.evidence
-    ])
+    ]))
     # Stable per-run evidence_id, assigned once here (the single place all
     # evidence for a run passes through) so context selection and citation
     # tracking downstream can reference a specific item reliably instead of

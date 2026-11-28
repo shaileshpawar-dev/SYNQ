@@ -36,8 +36,8 @@ def build_report(run_id: str, query: str, verification_loops: int, fused: FusedK
     lines.append(
         f"Evidence was gathered from {len(set(e.source for evs in fused.clusters.values() for e in evs))} "
         f"distinct source types across {sum(len(v) for v in fused.clusters.values())} individual pieces of "
-        f"evidence, covering {len([c for c in fused.clusters if c != 'General / Cross-cutting'])} candidate "
-        "architectures.\n"
+        f"evidence, covering {len([c for c in fused.clusters if c != 'General / Cross-cutting'])} "
+        "topic(s).\n"
     )
 
     lines.append("## Comparison Table\n")

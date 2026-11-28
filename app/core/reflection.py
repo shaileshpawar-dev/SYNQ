@@ -5,14 +5,20 @@ from __future__ import annotations
 from app.core.models import FusedKnowledge, ReasoningOutput, ReflectionResult
 
 
-def reflect(reasoning: ReasoningOutput, fused: FusedKnowledge, verification_passed: bool) -> ReflectionResult:
+def reflect(reasoning: ReasoningOutput, fused: FusedKnowledge, verification_passed: bool,
+            unverified_claims: int = 0) -> ReflectionResult:
     improvements = []
     gaps = []
 
+    # #25: a failed verification is a gap, never silently ignored.
+    if not verification_passed:
+        n = unverified_claims or len(reasoning.claims) or 1
+        gaps.append(f"{n} claim{'s' if n != 1 else ''} could not be verified against the retrieved evidence.")
+
     if len(reasoning.comparison_table) < 3:
-        gaps.append("Comparison table covers fewer than 3 architectures; consider broadening retrieval.")
+        gaps.append("Comparison table covers fewer than 3 topics; consider broadening retrieval.")
     else:
-        improvements.append("Comparison table covers a sufficiently broad set of architectures.")
+        improvements.append("Comparison table covers a sufficiently broad set of topics.")
 
     if not fused.agreements:
         gaps.append("No cross-source agreement found — recommendation rests on fewer independent sources than ideal.")

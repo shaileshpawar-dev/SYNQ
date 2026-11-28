@@ -36,6 +36,14 @@ def _salient_keywords(text: str, top_n: int = 5) -> list[str]:
     return [w for w, _ in Counter(words).most_common(top_n)]
 
 
+def first_sentence(text: str) -> str:
+    """The document's own first sentence — what GraphRAG evidence quotes
+    (review item #24), using the same split the research/knowledge agents
+    use so identical findings dedupe in fusion."""
+    text = (text or "").strip()
+    return (text.split(". ")[0].rstrip(".") + ".") if text else ""
+
+
 class GraphStore(ABC):
     @abstractmethod
     def add_doc(self, doc_id: str, title: str, text: str, source_type: str) -> None: ...
@@ -62,7 +70,7 @@ class NetworkXGraphStore(GraphStore):
 
     def add_doc(self, doc_id: str, title: str, text: str, source_type: str) -> None:
         doc_node = f"doc::{title}"
-        self.g.add_node(doc_node, kind="doc", title=title)
+        self.g.add_node(doc_node, kind="doc", title=title, summary=first_sentence(text))
         source_node = f"source::{source_type}"
         self.g.add_node(source_node, kind="source_type")
         self.g.add_edge(doc_node, source_node, relation="has_source_type")
@@ -93,6 +101,7 @@ class NetworkXGraphStore(GraphStore):
                     seen_docs.add(node)
                     results.append({
                         "title": attrs["title"],
+                        "summary": attrs.get("summary", ""),
                         "via_keyword": kw_node.replace("kw::", ""),
                         "hop_count": len(path) - 1,
                     })
@@ -114,12 +123,13 @@ class Neo4jGraphStore(GraphStore):
         with self._driver.session() as session:
             session.run(
                 "MERGE (d:Doc {id: $id, title: $title}) "
+                "SET d.summary = $summary "
                 "MERGE (s:SourceType {name: $source_type}) "
                 "MERGE (d)-[:HAS_SOURCE_TYPE]->(s) "
                 "WITH d UNWIND $keywords AS kw "
                 "MERGE (k:Keyword {name: kw}) "
                 "MERGE (d)-[:MENTIONS]->(k)",
-                id=doc_id, title=title, source_type=source_type,
+                id=doc_id, title=title, source_type=source_type, summary=first_sentence(text),
                 keywords=_salient_keywords(text),
             )
 
@@ -136,7 +146,8 @@ class Neo4jGraphStore(GraphStore):
                 f"MATCH (k:Keyword)<-[:MENTIONS]-(d:Doc) "
                 f"WHERE k.name IN $terms "
                 f"MATCH p = shortestPath((k)-[*..{depth}]-(d2:Doc)) "
-                f"RETURN DISTINCT d2.title AS title, k.name AS via_keyword, length(p) AS hop_count "
+                f"RETURN DISTINCT d2.title AS title, coalesce(d2.summary, '') AS summary, "
+                f"k.name AS via_keyword, length(p) AS hop_count "
                 f"ORDER BY hop_count LIMIT $limit",
                 terms=q_terms, limit=limit,
             )
