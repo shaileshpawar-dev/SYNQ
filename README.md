@@ -25,7 +25,7 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [208 tests passing](#verified-locally), 2 skipped, [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [328 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
 
 ## Quickstart (Docker Compose, verified)
 
@@ -36,6 +36,7 @@ the stack locally, not an illustrative example.
 cp .env.example .env
 # edit .env: set LLM_BACKEND=gemini and GEMINI_API_KEY=your-real-key
 # (or leave LLM_BACKEND=anthropic and set ANTHROPIC_API_KEY instead)
+# and set SYNQ_API_KEYS / SYNQ_ADMIN_API_KEY (write routes fail closed without them)
 
 docker compose up --build
 # starts three services: app (port 8000), postgres/pgvector (5432), neo4j (7474/7687)
@@ -44,6 +45,7 @@ curl localhost:8000/health
 # {"status": "ok", "active_llm": "gemini:gemini-3.6-flash"}
 
 curl -X POST localhost:8000/research -H 'content-type: application/json' \
+  -H 'X-API-Key: <one of your SYNQ_API_KEYS>' \
   -d '{"query": "Compare vector databases, knowledge graphs, and relational stores for RAG, and recommend one"}'
 # returns {"run_id": "...", "status": "queued", ...} in well under a second —
 # the pipeline itself runs in the background
@@ -76,11 +78,13 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests/ -v` — **208 passed, 2 skipped** (the 2 skip
-only on this Windows/Python 3.13 dev machine, where the embedded-
-Postgres test dependency has no wheel; see ["Dev environment
-notes"](#dev-environment-notes)). No external services required
-either way. Lint: `ruff check app tests` — clean.
+Run tests: `pytest tests -q -rs` — **328 passed, 0 skipped** on Python
+3.12 (CI's version; on Python 3.13 the embedded-Postgres tests skip
+because `pgserver` has no wheel there — see ["Dev environment
+notes"](#dev-environment-notes)). The suite is hermetic:
+`tests/conftest.py` clears provider credentials, pins the stub LLM and
+blocks outbound network, so it never reads your `.env` or makes a paid
+call. Lint: `ruff check app tests` — clean.
 
 ## Try it yourself
 
@@ -128,10 +132,17 @@ GET /stats                        → cross-run aggregates: completion rate, ver
 Concretely (see the [Quickstart](#quickstart-docker-compose-verified)
 above for the Docker Compose version of the same sequence):
 
+Write routes need an API key (see ["API keys and rate
+limits"](#api-keys-and-rate-limits)); read routes are public. For a
+local run, either set keys or use `SYNQ_AUTH_DISABLED=1` (development
+only):
+
 ```bash
+export SYNQ_API_KEYS=dev-user-key SYNQ_ADMIN_API_KEY=dev-admin-key
 uvicorn app.api.main:app --reload
 
 curl -X POST localhost:8000/research -H 'content-type: application/json' \
+  -H 'X-API-Key: dev-user-key' \
   -d '{"query": "Compare vector databases, knowledge graphs, and relational stores for RAG, and recommend one"}'
 # {"run_id": "a1b2c3d4e5", "status": "queued", ...}
 
@@ -141,6 +152,7 @@ curl localhost:8000/research/a1b2c3d4e5/evidence
 curl localhost:8000/research/a1b2c3d4e5/metrics
 curl localhost:8000/research/a1b2c3d4e5/trace
 curl localhost:8000/stats
+curl -X DELETE localhost:8000/research/a1b2c3d4e5 -H 'X-API-Key: dev-admin-key'   # admin key only
 ```
 
 `/research/{run_id}` (no suffix) also returns the complete pipeline
@@ -457,6 +469,41 @@ fakes"](#why-some-things-are-stubs-not-fakes).
 
 ## Security
 
+### API keys and rate limits
+
+`POST /research` and `DELETE /research/{run_id}` are protected
+([`app/api/security.py`](app/api/security.py)); every read route
+(`GET /research/...`, `/runs`, `/stats`, `/health`, `/dashboard`) stays
+public for now. Clients send the key in the `X-API-Key` header. The
+dashboard has an **API key** field on the Research page; the key is kept
+only in that browser tab's `sessionStorage` and is never embedded in the
+page.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SYNQ_API_KEYS` | — | Comma-separated user keys; may start research |
+| `SYNQ_ADMIN_API_KEY` | — | Admin key; may also delete research |
+| `SYNQ_AUTH_DISABLED` | `0` | `1` turns auth off for local development (logs a warning) |
+| `SYNQ_RATE_LIMIT` | `5/600` | Run creations allowed per client IP per window (`<count>/<seconds>`) |
+| `MAX_CONCURRENT_JOBS` | `3` | Queued + running runs allowed at once |
+
+- **Fails closed.** With no key configured, write routes return `503
+  auth not configured` (unless `SYNQ_AUTH_DISABLED=1`). A missing key is
+  `401`; a wrong key, or a user key on `DELETE`, is `403`. Keys are
+  compared with `hmac.compare_digest` and are never logged.
+- **Rate limit.** A sliding window per client IP, where the IP is the
+  rightmost `X-Forwarded-For` entry (the one the ALB appends — left-hand
+  entries are client-controlled and ignored). Over the limit: `429` with
+  `Retry-After`. Over `MAX_CONCURRENT_JOBS`: `429`. Both are enforced in
+  memory per app process, so with several ECS tasks each task has its own
+  window.
+- `/runs` and `/stats` accept `limit` between 1 and 100 (`422` otherwise).
+- In AWS, the keys come from Secrets Manager (`airw/synq-api-keys`,
+  `airw/synq-admin-api-key`), set from the sensitive Terraform variables
+  `synq_api_keys` / `synq_admin_api_key`.
+
+### Findings and fixes
+
 - **Stored XSS, fixed**: the dashboard's runs-list previously rendered
   the user-supplied `query` unescaped into `innerHTML`, and the
   dashboard polls `/runs` every 5 seconds automatically — a malicious
@@ -464,15 +511,17 @@ fakes"](#why-some-things-are-stubs-not-fakes).
   open. Fixed with a consistent `esc()` helper used on every piece of
   user- or externally-sourced text rendered into the DOM, with a
   regression test.
-- **Sandbox validation**: `python_execute` runs in a separate
-  subprocess with an AST-based import allowlist, rejection of dunder-
-  based attribute access, and a real killable timeout — re-verified
-  this project against 16 known restricted-exec escape patterns (dunder
-  gadget chains, `globals()`/`vars()`, `getattr` bypass attempts,
-  disallowed imports), all correctly rejected. Documented honestly as
-  layered defense (POSIX resource limits don't apply on Windows, where
-  the timeout is the enforced boundary), not claimed as a full OS-level
-  sandbox. `sql_execute` defaults to read-only (`SELECT`/`WITH`) with
+- **Sandbox escape, fixed**: `python_execute` runs in a separate
+  subprocess with an AST-based import allowlist and a real killable
+  timeout. The original check blocked only `__` attributes and
+  pre-imported every allowed module, so `collections._sys.modules['os']`
+  reached `os` and could run shell commands. It now rejects every
+  `_`-prefixed attribute and `.format`/`.format_map` (format strings can
+  walk attributes), and modules must be imported explicitly, with
+  regression tests for each escape (`tests/test_sandbox_escape.py`). It
+  is still **not an OS-level sandbox** and must not be exposed to
+  untrusted input (POSIX resource limits don't apply on Windows, where
+  the timeout is the enforced boundary). `sql_execute` defaults to read-only (`SELECT`/`WITH`) with
   an explicit `allow_write=True` opt-in, and enforces a query timeout.
 - **Untrusted external content**: GitHub repo descriptions are
   attacker-influenceable, unbounded-length external text — a real
@@ -535,7 +584,8 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests/ -v` — **208 passed, 2 skipped**.
+- `pytest tests -q -rs` (Python 3.12) — **328 passed, 0 skipped**, with
+  no network access and no provider keys.
 - `ruff check app tests` — clean.
 - `terraform fmt` / `init` / `validate` / `plan` / `apply` — all run
   for real against a live AWS account in `ap-south-1`, not just
@@ -783,26 +833,23 @@ with pipeline wiring.
 
 ## Dev environment notes
 
-This project's development happened primarily on Windows with Python
-3.13, with Docker available and used for the verification described
-above. One thing that follows from the Windows/Python 3.13 combination
-specifically:
+This project's development happened primarily on Windows, with Docker
+available and used for the verification described above. Use Python
+3.12, the version CI uses:
 
 - `pgserver` (the embedded-Postgres package `tests/test_phase4.py`
-  needs for real pgvector/Postgres integration tests) has no published
-  wheel for Windows + Python 3.13, so those 2 tests skip via
-  `pytest.importorskip` on this machine rather than run — a local
-  test-environment gap, not a code regression. Run
-  `tests/test_phase4.py` on Linux/WSL/CI (where `pgserver` has a wheel)
-  to re-verify directly. The Compose `postgres` service itself runs and
-  passes its healthcheck regardless — see ["Verified
-  locally"](#verified-locally).
+  needs for real pgvector/Postgres integration tests) installs on
+  Python 3.12 but has no wheel for Windows + Python 3.13, where those
+  tests skip via `pytest.importorskip`. A 3.12 virtualenv runs the
+  whole suite with 0 skips:
+  `py -3.12 -m venv .venv312` then
+  `.venv312\Scripts\python -m pip install -r requirements-dev.txt`.
 
 ## Cost tracking note
 
-`cost_usd` uses Claude Sonnet 5's introductory pricing ($2/$10 per
-million input/output tokens), scheduled to move to standard pricing
-($3/$15) on **September 1, 2026**; Gemini and any model not in
+`cost_usd` uses Claude Sonnet 5's standard pricing ($3/$15 per million
+input/output tokens, in effect since **September 1, 2026**, when the
+$2/$10 introductory rate ended); Gemini and any model not in
 `PRICING_PER_MILLION` fall back to a conservative $3/$15-per-million
 default. `PRICING_PER_MILLION` in `app/core/evaluation.py` is a best-
 effort snapshot, not a live price feed — check each provider's current
@@ -853,8 +900,8 @@ app/
   tools/      # Tool registry: calculator, python_execute, sql_execute, vector_search,
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
-tests/        # pytest suite — 208 passed, 2 skipped (Postgres integration tests, platform-dependent —
-              # see "Dev environment notes"); no Docker/cloud services required to run it
+tests/        # pytest suite — 328 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
+              # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
               # real AWS account (see "AWS deployment"), not just validated
 docker-compose.yml   # app + postgres/pgvector + neo4j — verified locally (see "Verified locally")
