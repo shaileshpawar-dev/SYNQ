@@ -93,10 +93,10 @@ def test_delete_route_cascades_to_memories(isolated):
     client = TestClient(app, headers=AUTH_HEADERS)
     run_id = client.post("/research", json={"query": "How should an AI agent manage long-term memory?"}).json()["run_id"]
     store = MemoryStore()
-    before = [m for m in store.retrieve_relevant_memories("anonymous", "memory agent long term", limit=50)
+    before = [m for m in store.retrieve_relevant_memories("admin", "memory agent long term", limit=50)
               if run_id in m.source_run_ids]
     assert before, "the run should have consolidated at least one memory"
     assert client.delete(f"/research/{run_id}").status_code == 204
-    after = [m for m in store.retrieve_relevant_memories("anonymous", "memory agent long term", limit=50)
+    after = [m for m in store.retrieve_relevant_memories("admin", "memory agent long term", limit=50)
              if run_id in m.source_run_ids]
     assert after == []

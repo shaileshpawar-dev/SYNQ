@@ -51,13 +51,13 @@ def test_delete_without_key_is_401(client):
 def test_delete_with_user_key_is_403_and_run_survives(client):
     run_id = client.post("/research", json=QUERY, headers=USER_HEADERS).json()["run_id"]
     assert client.delete(f"/research/{run_id}", headers=USER_HEADERS).status_code == 403
-    assert client.get(f"/research/{run_id}").status_code == 200
+    assert client.get(f"/research/{run_id}", headers=USER_HEADERS).status_code == 200
 
 
 def test_delete_with_admin_key_succeeds(client):
     run_id = client.post("/research", json=QUERY, headers=USER_HEADERS).json()["run_id"]
     assert client.delete(f"/research/{run_id}", headers=AUTH_HEADERS).status_code == 204
-    assert client.get(f"/research/{run_id}").status_code == 404
+    assert client.get(f"/research/{run_id}", headers=AUTH_HEADERS).status_code == 404
 
 
 def test_fail_closed_when_no_keys_configured(client, monkeypatch):
@@ -81,14 +81,18 @@ def test_auth_disabled_flag_allows_unauthenticated_writes(client, monkeypatch):
     assert client.post("/research", json=QUERY).status_code == 202
 
 
-def test_reads_stay_public(client):
-    assert client.get("/runs").status_code == 200
-    assert client.get("/stats").status_code == 200
+def test_reads_need_a_key_but_health_and_dashboard_stay_public(client):
+    # Phase 2 (#15) breaking change: run reads were public in Phase 1.
+    assert client.get("/runs").status_code == 401
+    assert client.get("/stats").status_code == 401
+    assert client.get("/research/anything").status_code == 401
+    assert client.get("/runs", headers=USER_HEADERS).status_code == 200
     assert client.get("/health").status_code == 200
+    assert client.get("/dashboard").status_code == 200
 
 
 def test_multiple_user_keys_are_accepted(client, monkeypatch):
-    monkeypatch.setenv("SYNQ_API_KEYS", f"first-key, {TEST_USER_KEY} ,third-key")
+    monkeypatch.setenv("SYNQ_API_KEYS", f"a:first-key, b:{TEST_USER_KEY} ,third-key")
     for key in ("first-key", TEST_USER_KEY, "third-key"):
         assert client.post("/research", json=QUERY, headers={"X-API-Key": key}).status_code == 202
 
@@ -230,13 +234,13 @@ def test_concurrency_cap_default_is_3(monkeypatch):
 @pytest.mark.parametrize("path", ["/runs", "/stats"])
 @pytest.mark.parametrize("bad", ["0", "-1", "101"])
 def test_limit_out_of_range_is_422(client, path, bad):
-    assert client.get(f"{path}?limit={bad}").status_code == 422
+    assert client.get(f"{path}?limit={bad}", headers=USER_HEADERS).status_code == 422
 
 
 @pytest.mark.parametrize("path", ["/runs", "/stats"])
 @pytest.mark.parametrize("good", ["1", "100"])
 def test_limit_in_range_is_accepted(client, path, good):
-    assert client.get(f"{path}?limit={good}").status_code == 200
+    assert client.get(f"{path}?limit={good}", headers=USER_HEADERS).status_code == 200
 
 
 def test_dashboard_html_embeds_no_api_key():
@@ -245,3 +249,70 @@ def test_dashboard_html_embeds_no_api_key():
     assert TEST_USER_KEY not in DASHBOARD_HTML
     assert "X-API-Key" in DASHBOARD_HTML
     assert "sessionStorage" in DASHBOARD_HTML
+
+
+# --- #15 named keys and per-caller scoping ----------------------------------------
+
+ALICE = {"X-API-Key": "alice-key"}
+BOB = {"X-API-Key": "bob-key"}
+
+
+@pytest.fixture
+def two_users(client, monkeypatch):
+    monkeypatch.setenv("SYNQ_API_KEYS", "alice:alice-key,bob:bob-key")
+    a = client.post("/research", json={**QUERY, "user_id": "mallory"}, headers=ALICE).json()["run_id"]
+    b = client.post("/research", json=QUERY, headers=BOB).json()["run_id"]
+    return a, b
+
+
+def test_key_name_is_the_user_id_and_overrides_the_body(client, two_users):
+    a, _ = two_users
+    assert client.get(f"/research/{a}", headers=ALICE).json()["user_id"] == "alice"
+
+
+def test_runs_and_stats_only_show_the_callers_runs(client, two_users):
+    a, b = two_users
+    assert [r["run_id"] for r in client.get("/runs", headers=ALICE).json()] == [a]
+    assert [r["run_id"] for r in client.get("/runs", headers=BOB).json()] == [b]
+    assert client.get("/stats", headers=ALICE).json()["total_runs"] == 1
+
+
+@pytest.mark.parametrize("suffix", ["", "/status", "/report", "/evidence", "/metrics", "/trace"])
+def test_another_users_run_is_not_found(client, two_users, suffix):
+    a, _ = two_users
+    assert client.get(f"/research/{a}{suffix}", headers=BOB).status_code == 404
+    assert client.get(f"/research/{a}{suffix}", headers=ALICE).status_code == 200
+
+
+def test_admin_sees_every_run_and_can_act_for_a_user(client, two_users):
+    a, b = two_users
+    ids = {r["run_id"] for r in client.get("/runs", headers=AUTH_HEADERS).json()}
+    assert {a, b} <= ids
+    assert client.get(f"/research/{a}/report", headers=AUTH_HEADERS).status_code == 200
+    run = client.post("/research", json={**QUERY, "user_id": "carol"}, headers=AUTH_HEADERS).json()
+    assert run["user_id"] == "carol"
+    assert client.post("/research", json=QUERY, headers=AUTH_HEADERS).json()["user_id"] == "admin"
+
+
+def test_delete_stays_admin_only_even_for_the_owner(client, two_users):
+    a, _ = two_users
+    assert client.delete(f"/research/{a}", headers=ALICE).status_code == 403
+
+
+def test_unnamed_key_entries_map_to_anonymous(client, monkeypatch):
+    monkeypatch.setenv("SYNQ_API_KEYS", "legacy-key")
+    run = client.post("/research", json=QUERY, headers={"X-API-Key": "legacy-key"}).json()
+    assert run["user_id"] == "anonymous"
+
+
+def test_named_key_parsing():
+    import os
+    from unittest.mock import patch
+    with patch.dict(os.environ, {"SYNQ_API_KEYS": " alice:k1 , bob : k2 ,k3,:k4, eve:"}):
+        assert security.named_user_keys() == [("alice", "k1"), ("bob", "k2"), ("anonymous", "k3"),
+                                              ("anonymous", "k4")]
+
+
+def test_dashboard_sends_the_key_on_reads():
+    from app.api.dashboard import DASHBOARD_HTML
+    assert "fetch(path, { headers: withApiKey({}) })" in DASHBOARD_HTML

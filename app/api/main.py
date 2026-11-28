@@ -45,6 +45,8 @@ from app.adapters.memory_store import get_memory_store
 from app.adapters.trace_store import get_trace_store
 from app.api.dashboard import DASHBOARD_HTML
 from app.api.security import (
+    ADMIN_NAME,
+    Caller,
     enforce_run_creation_limits,
     require_admin_key,
     require_api_key,
@@ -264,10 +266,17 @@ def _execute_research_job(run_id: str, query: str, user_id: str) -> None:
         job_store.mark_failed(run_id, f"{type(e).__name__}: {e}")
 
 
-def _require_completed(run_id: str) -> ResearchJob:
+def _owned_job(run_id: str, caller: Caller) -> ResearchJob:
+    """#15: a run the caller doesn't own is reported as not found (404), so
+    other users' run ids can't be probed."""
     job = get_job_store().get(run_id)
-    if job is None:
+    if job is None or not caller.can_see(job.user_id):
         raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
+    return job
+
+
+def _require_completed(run_id: str, caller: Caller) -> ResearchJob:
+    job = _owned_job(run_id, caller)
     if job.status != JobStatus.COMPLETED:
         raise HTTPException(status_code=409,
                              detail=f"run_id={run_id} is '{job.status.value}', not completed yet")
@@ -297,9 +306,18 @@ ACTIVE_JOB_MAX_AGE_MINUTES = 30
 
 @app.post("/research", response_model=ResearchJob, status_code=202)
 def create_research(req: ResearchRequest, background_tasks: BackgroundTasks, request: Request,
-                    _role: str = Depends(require_api_key)) -> ResearchJob:
+                    caller: Caller = Depends(require_api_key)) -> ResearchJob:
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="query must not be empty")
+    # #15: a user key's name IS the caller's user_id; any user_id in the body
+    # is ignored. The admin key (and auth-disabled local dev) may set user_id
+    # explicitly; the admin otherwise runs as "admin".
+    if not caller.is_admin:
+        user_id = caller.user_id
+    elif caller.user_id == ADMIN_NAME:
+        user_id = req.user_id if "user_id" in req.model_fields_set else ADMIN_NAME
+    else:
+        user_id = req.user_id
 
     job_store = get_job_store()
     # Count-then-create under one lock so concurrent POSTs (FastAPI runs
@@ -309,24 +327,19 @@ def create_research(req: ResearchRequest, background_tasks: BackgroundTasks, req
         active = job_store.count_active(max_age_minutes=ACTIVE_JOB_MAX_AGE_MINUTES)
         enforce_run_creation_limits(request, active_jobs=active)
         run_id = uuid.uuid4().hex[:10]
-        job = job_store.create(run_id, req.query, req.user_id)
-    background_tasks.add_task(_execute_research_job, run_id, req.query, req.user_id)
+        job = job_store.create(run_id, req.query, user_id)
+    background_tasks.add_task(_execute_research_job, run_id, req.query, user_id)
     return job
 
 
 @app.get("/research/{run_id}", response_model=ResearchJob)
-def get_research(run_id: str) -> ResearchJob:
-    job = get_job_store().get(run_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
-    return job
+def get_research(run_id: str, caller: Caller = Depends(require_api_key)) -> ResearchJob:
+    return _owned_job(run_id, caller)
 
 
 @app.get("/research/{run_id}/status", response_model=StatusResponse)
-def get_research_status(run_id: str) -> StatusResponse:
-    job = get_job_store().get(run_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
+def get_research_status(run_id: str, caller: Caller = Depends(require_api_key)) -> StatusResponse:
+    job = _owned_job(run_id, caller)
     quality_passed = None
     if job.result and isinstance(job.result, dict):
         qg = job.result.get("quality_gate")
@@ -343,22 +356,22 @@ def get_research_status(run_id: str) -> StatusResponse:
 
 
 @app.get("/research/{run_id}/report")
-def get_research_report(run_id: str) -> dict:
-    job = _require_completed(run_id)
+def get_research_report(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
+    job = _require_completed(run_id, caller)
     return {"run_id": run_id, "final_report_markdown": job.result["final_report_markdown"],
             "confidence": job.result["confidence"], "reasoning_model_used": job.result["reasoning_model_used"]}
 
 
 @app.get("/research/{run_id}/evidence")
-def get_research_evidence(run_id: str) -> dict:
-    job = _require_completed(run_id)
+def get_research_evidence(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
+    job = _require_completed(run_id, caller)
     return {"run_id": run_id, "evidence": job.result["evidence"],
             "agreements": job.result["agreements"], "contradictions": job.result["contradictions"]}
 
 
 @app.get("/research/{run_id}/metrics")
-def get_research_metrics(run_id: str) -> dict:
-    job = _require_completed(run_id)
+def get_research_metrics(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
+    job = _require_completed(run_id, caller)
     r = job.result
     return {"run_id": run_id, "eval_scores": r["eval_scores"], "eval_breakdown": r["eval_breakdown"],
             "context_stats": r["context_stats"],
@@ -370,7 +383,7 @@ def get_research_metrics(run_id: str) -> dict:
 
 
 @app.delete("/research/{run_id}", status_code=204)
-def delete_research(run_id: str, _role: str = Depends(require_admin_key)) -> Response:
+def delete_research(run_id: str, _caller: Caller = Depends(require_admin_key)) -> Response:
     """Permanently removes one research run (and its trace, if any) —
     the frontend's history delete feature. Validates the id exists
     first (404, not a silent no-op) and touches only that run's own
@@ -384,15 +397,20 @@ def delete_research(run_id: str, _role: str = Depends(require_admin_key)) -> Res
 
 
 @app.get("/research/{run_id}/trace")
-def get_trace(run_id: str) -> dict:
+def get_trace(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
     """Full observability trace: per-node latency, every agent/tool call and
     its outcome, verification loop count, and eval scores — real data
     captured during that run, not reconstructed after the fact."""
+    job = get_job_store().get(run_id)
+    if job is not None and not caller.can_see(job.user_id):
+        raise HTTPException(status_code=404, detail=f"No trace found for run_id={run_id}")
+    if job is None and not caller.is_admin:
+        # A trace with no job row has no known owner: admin only.
+        raise HTTPException(status_code=404, detail=f"No trace found for run_id={run_id}")
     trace = get_trace_store().get(run_id)
     if trace is not None:
         return trace
 
-    job = get_job_store().get(run_id)
     if job is not None and job.status in (JobStatus.QUEUED, JobStatus.RUNNING):
         raise HTTPException(status_code=409,
                              detail=f"run_id={run_id} is '{job.status.value}'; trace isn't available until it completes")
@@ -400,20 +418,23 @@ def get_trace(run_id: str) -> dict:
 
 
 @app.get("/runs")
-def list_runs(limit: int = Query(20, ge=1, le=100)) -> list[dict]:
-    """Recent runs summary (any status) — powers the /dashboard view."""
-    return [j.model_dump() for j in get_job_store().list_recent(limit=limit)]
+def list_runs(limit: int = Query(20, ge=1, le=100), caller: Caller = Depends(require_api_key)) -> list[dict]:
+    """Recent runs summary (any status) — powers the /dashboard view. Only
+    the caller's own runs; the admin key sees everyone's (#15)."""
+    scope = None if caller.is_admin else caller.user_id
+    return [j.model_dump() for j in get_job_store().list_recent(limit=limit, user_id=scope)]
 
 
 @app.get("/stats")
-def fleet_stats(limit: int = Query(50, ge=1, le=100)) -> dict:
+def fleet_stats(limit: int = Query(50, ge=1, le=100), caller: Caller = Depends(require_api_key)) -> dict:
     """Cross-run aggregate stats over the last `limit` runs — completion
     rate, verification pass rate, average confidence/evidence/latency,
     and what fraction of completed runs used real LLM inference versus
     the labeled deterministic fallback. Pure aggregation over each run's
     own already-computed result (see evaluation.compute_fleet_stats) —
     no new instrumentation, nothing synthetic."""
-    jobs = get_job_store().list_recent(limit=limit)
+    scope = None if caller.is_admin else caller.user_id
+    jobs = get_job_store().list_recent(limit=limit, user_id=scope)
     return evaluation.compute_fleet_stats(jobs)
 
 

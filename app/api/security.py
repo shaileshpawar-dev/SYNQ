@@ -1,8 +1,10 @@
 """
 API security — SYNQ Phase 1 (review items #1, #2).
 
-  - API-key auth on write routes, sent as the `X-API-Key` header.
-      SYNQ_API_KEYS       comma-separated user keys (may create runs)
+  - API-key auth, sent as the `X-API-Key` header.
+      SYNQ_API_KEYS       comma-separated NAMED user keys, "alice:key1,bob:key2"
+                          (#15): the name is the caller's user_id; callers see
+                          only their own runs. Unnamed entries map to "anonymous".
       SYNQ_ADMIN_API_KEY  the admin key (may create and delete runs)
     Keys are compared with hmac.compare_digest. Key values are never logged.
     Fail closed: when no key is configured, write routes return 503
@@ -41,12 +43,39 @@ DEFAULT_MAX_CONCURRENT_JOBS = 3
 _disabled_warning_logged = False
 
 
-def _parse_keys(raw: str | None) -> list[str]:
-    return [k.strip() for k in (raw or "").split(",") if k.strip()]
+ADMIN_NAME = "admin"
+UNNAMED_KEY_USER = "anonymous"
+
+
+class Caller:
+    """Who is calling (#15): the key's name is the caller's user_id."""
+
+    def __init__(self, user_id: str, is_admin: bool):
+        self.user_id = user_id
+        self.is_admin = is_admin
+
+    def can_see(self, owner_user_id: str) -> bool:
+        return self.is_admin or owner_user_id == self.user_id
+
+
+def named_user_keys() -> list[tuple[str, str]]:
+    """SYNQ_API_KEYS="alice:key1,bob:key2" -> [("alice", "key1"), ...].
+    An entry without a name (the Phase 1 format) is accepted and maps to
+    user_id "anonymous", the API's previous default."""
+    out = []
+    for entry in (os.environ.get("SYNQ_API_KEYS") or "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        name, sep, key = entry.partition(":")
+        name, key = (name.strip(), key.strip()) if sep else (UNNAMED_KEY_USER, name.strip())
+        if key:
+            out.append((name or UNNAMED_KEY_USER, key))
+    return out
 
 
 def user_keys() -> list[str]:
-    return _parse_keys(os.environ.get("SYNQ_API_KEYS"))
+    return [key for _, key in named_user_keys()]
 
 
 def admin_key() -> str | None:
@@ -82,33 +111,38 @@ def _not_configured() -> HTTPException:
     return HTTPException(status_code=503, detail="auth not configured: set SYNQ_API_KEYS / SYNQ_ADMIN_API_KEY")
 
 
-def require_api_key(x_api_key: str | None = Header(default=None, alias=API_KEY_HEADER)) -> str:
-    """Any valid user or admin key. Returns the caller's role."""
+def require_api_key(x_api_key: str | None = Header(default=None, alias=API_KEY_HEADER)) -> Caller:
+    """Any valid user or admin key. Returns the Caller (#15)."""
     if auth_disabled():
-        return "auth-disabled"
-    users, admin = user_keys(), admin_key()
+        return Caller(UNNAMED_KEY_USER, is_admin=True)  # local dev: everything visible
+    users, admin = named_user_keys(), admin_key()
     if not users and not admin:
         raise _not_configured()
     if not x_api_key:
         raise _unauthorized()
     if admin and _matches_any(x_api_key, [admin]):
-        return "admin"
-    if _matches_any(x_api_key, users):
-        return "user"
+        return Caller(ADMIN_NAME, is_admin=True)
+    # Check every key (no early exit), then pick the matching name.
+    matched = None
+    for name, key in users:
+        if hmac.compare_digest(x_api_key.encode("utf-8"), key.encode("utf-8")):
+            matched = matched or name
+    if matched is not None:
+        return Caller(matched, is_admin=False)
     raise HTTPException(status_code=403, detail="invalid API key")
 
 
-def require_admin_key(x_api_key: str | None = Header(default=None, alias=API_KEY_HEADER)) -> str:
+def require_admin_key(x_api_key: str | None = Header(default=None, alias=API_KEY_HEADER)) -> Caller:
     """Only the admin key."""
     if auth_disabled():
-        return "auth-disabled"
+        return Caller(UNNAMED_KEY_USER, is_admin=True)
     admin = admin_key()
     if not admin:
         raise _not_configured()
     if not x_api_key:
         raise _unauthorized()
     if _matches_any(x_api_key, [admin]):
-        return "admin"
+        return Caller(ADMIN_NAME, is_admin=True)
     raise HTTPException(status_code=403, detail="this action requires the admin API key")
 
 

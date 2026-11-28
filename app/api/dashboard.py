@@ -1055,7 +1055,7 @@ function icon(name, size) {
 
 async function apiGet(path) {
   try {
-    const res = await fetch(path);
+    const res = await fetch(path, { headers: withApiKey({}) });
     setApiHealthy(true);
     if (!res.ok) return { ok: false, status: res.status, body: await res.json().catch(() => ({})) };
     return { ok: true, status: res.status, body: await res.json() };

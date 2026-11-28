@@ -50,8 +50,8 @@ curl -X POST localhost:8000/research -H 'content-type: application/json' \
 # returns {"run_id": "...", "status": "queued", ...} in well under a second —
 # the pipeline itself runs in the background
 
-curl localhost:8000/research/<run_id>/status   # poll until status=completed
-curl localhost:8000/research/<run_id>/report   # final markdown report
+curl -H 'X-API-Key: <your key>' localhost:8000/research/<run_id>/status   # poll until status=completed
+curl -H 'X-API-Key: <your key>' localhost:8000/research/<run_id>/report   # final markdown report
 open http://localhost:8000/dashboard           # live run inspector
 ```
 
@@ -138,7 +138,7 @@ local run, either set keys or use `SYNQ_AUTH_DISABLED=1` (development
 only):
 
 ```bash
-export SYNQ_API_KEYS=dev-user-key SYNQ_ADMIN_API_KEY=dev-admin-key
+export SYNQ_API_KEYS=dev:dev-user-key SYNQ_ADMIN_API_KEY=dev-admin-key
 uvicorn app.api.main:app --reload
 
 curl -X POST localhost:8000/research -H 'content-type: application/json' \
@@ -146,12 +146,12 @@ curl -X POST localhost:8000/research -H 'content-type: application/json' \
   -d '{"query": "Compare vector databases, knowledge graphs, and relational stores for RAG, and recommend one"}'
 # {"run_id": "a1b2c3d4e5", "status": "queued", ...}
 
-curl localhost:8000/research/a1b2c3d4e5/status     # poll until "completed"
-curl localhost:8000/research/a1b2c3d4e5/report
-curl localhost:8000/research/a1b2c3d4e5/evidence
-curl localhost:8000/research/a1b2c3d4e5/metrics
-curl localhost:8000/research/a1b2c3d4e5/trace
-curl localhost:8000/stats
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/status     # poll until "completed"
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/report
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/evidence
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/metrics
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/trace
+curl -H 'X-API-Key: dev-user-key' localhost:8000/stats
 curl -X DELETE localhost:8000/research/a1b2c3d4e5 -H 'X-API-Key: dev-admin-key'   # admin key only
 ```
 
@@ -471,18 +471,24 @@ fakes"](#why-some-things-are-stubs-not-fakes).
 
 ### API keys and rate limits
 
-`POST /research` and `DELETE /research/{run_id}` are protected
-([`app/api/security.py`](app/api/security.py)); every read route
-(`GET /research/...`, `/runs`, `/stats`, `/health`, `/dashboard`) stays
-public for now. Clients send the key in the `X-API-Key` header. The
+Every run route is protected ([`app/api/security.py`](app/api/security.py)):
+`POST /research`, `GET /research/{id}` and its `/status`, `/report`,
+`/evidence`, `/metrics`, `/trace`, plus `/runs` and `/stats`. Only `/health`
+and `/dashboard` stay public. Clients send the key in the `X-API-Key`
+header. **Keys are named** (`SYNQ_API_KEYS="alice:key1,bob:key2"`): the
+name is the caller's `user_id` (any `user_id` in the request body is
+ignored) and each user sees only their own runs — another user's run is a
+`404`. The admin key sees every run, may set `user_id` explicitly, and is
+the only key that can delete. *Breaking change in Phase 2:* run reads
+were public before. The
 dashboard has an **API key** field on the Research page; the key is kept
 only in that browser tab's `sessionStorage` and is never embedded in the
 page.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SYNQ_API_KEYS` | — | Comma-separated user keys; may start research |
-| `SYNQ_ADMIN_API_KEY` | — | Admin key; may also delete research |
+| `SYNQ_API_KEYS` | — | Comma-separated named user keys (`name:key`); may start research and read their own runs |
+| `SYNQ_ADMIN_API_KEY` | — | Admin key; sees every run and may delete research |
 | `SYNQ_AUTH_DISABLED` | `0` | `1` turns auth off for local development (logs a warning) |
 | `SYNQ_RATE_LIMIT` | `5/600` | Run creations allowed per client IP per window (`<count>/<seconds>`) |
 | `MAX_CONCURRENT_JOBS` | `3` | Queued + running runs allowed at once |

@@ -38,7 +38,7 @@ TEST_ADMIN_KEY = "test-admin-key"
 AUTH_HEADERS = {"X-API-Key": TEST_ADMIN_KEY}
 USER_HEADERS = {"X-API-Key": TEST_USER_KEY}
 _SUITE_DEFAULTS = {
-    "SYNQ_API_KEYS": TEST_USER_KEY,
+    "SYNQ_API_KEYS": f"tester:{TEST_USER_KEY}",
     "SYNQ_ADMIN_API_KEY": TEST_ADMIN_KEY,
     # Generous limits so tests that create many runs aren't throttled;
     # the rate-limit / concurrency tests set tight values themselves.
