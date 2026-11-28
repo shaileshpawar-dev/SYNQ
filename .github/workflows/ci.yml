@@ -39,6 +39,9 @@ jobs:
           LLM_BACKEND: offline-baseline
           ANTHROPIC_API_KEY: ""
           GEMINI_API_KEY: ""
+          # Review item #30: fail (not skip) if pgserver didn't install, so
+          # the Postgres adapter tests always run on Linux/3.12.
+          SYNQ_REQUIRE_PGSERVER: "1"
 
   docker-build:
     runs-on: ubuntu-latest

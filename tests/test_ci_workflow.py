@@ -104,3 +104,15 @@ def test_new_api_key_secrets_are_passed_to_plan(wf):
     env = wf["jobs"]["plan"]["env"]
     assert env["TF_VAR_synq_api_keys"] == "${{ secrets.TF_VAR_synq_api_keys }}"
     assert env["TF_VAR_synq_admin_api_key"] == "${{ secrets.TF_VAR_synq_admin_api_key }}"
+
+
+def test_ci_requires_pgserver_so_postgres_tests_cannot_skip(wf):
+    """#30: CI installs requirements-dev.txt (which includes pgserver) and
+    makes a missing pgserver a hard failure instead of a silent skip."""
+    steps = wf["jobs"]["test"]["steps"]
+    install = next(s for s in steps if s.get("name") == "Install dependencies")
+    assert "requirements-dev.txt" in install["run"]
+    test_step = next(s for s in steps if s.get("name") == "Test")
+    assert test_step["env"]["SYNQ_REQUIRE_PGSERVER"] == "1"
+    with open(os.path.join(os.path.dirname(CI), "..", "..", "requirements-dev.txt"), encoding="utf-8") as f:
+        assert "pgserver" in f.read()

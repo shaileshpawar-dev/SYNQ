@@ -66,6 +66,15 @@ def _reset_rate_limiter():
 
 def pytest_configure(config) -> None:
     _make_hermetic()
+    # #30: CI sets SYNQ_REQUIRE_PGSERVER=1 so a missing pgserver fails the run
+    # instead of silently skipping every Postgres adapter test.
+    if os.environ.get("SYNQ_REQUIRE_PGSERVER") == "1":
+        try:
+            import pgserver  # noqa: F401
+        except ImportError as e:
+            raise pytest.UsageError(
+                "SYNQ_REQUIRE_PGSERVER=1 but pgserver is not installed; the Postgres tests would skip"
+            ) from e
 
 
 class NetworkBlockedError(RuntimeError):
