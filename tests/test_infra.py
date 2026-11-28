@@ -62,6 +62,29 @@ def test_api_keys_injected_into_task_definition(tf_text, env, resource):
     ), f"{env} not injected from Secrets Manager"
 
 
+def test_http_listener_forwards_without_domain_and_redirects_with_one(tf_text):
+    """#13: when domain_name is set, port 80 must 301 to HTTPS; when it is
+    unset, behaviour is unchanged (forward to the app)."""
+    listener = _block(tf_text, 'resource "aws_lb_listener" "airw_api" {')
+    actions = re.findall(r'dynamic "default_action" \{\s*for_each\s*=\s*([^\n]+)\n\s*content \{(.*?)\n    \}',
+                         listener, re.DOTALL)
+    by_condition = {cond.strip(): body for cond, body in actions}
+    forward = by_condition['var.domain_name == "" ? [1] : []']
+    redirect = by_condition['var.domain_name != "" ? [1] : []']
+    assert 'type             = "forward"' in forward
+    assert 'type = "redirect"' in redirect
+    assert 'protocol    = "HTTPS"' in redirect
+    assert 'status_code = "HTTP_301"' in redirect
+    assert 'port        = "443"' in redirect
+
+
+def test_https_listener_forwards_and_is_domain_gated(tf_text):
+    https = _block(tf_text, 'resource "aws_lb_listener" "airw_api_https"')
+    assert 'count             = var.domain_name != "" ? 1 : 0' in https
+    assert 'protocol          = "HTTPS"' in https
+    assert 'type             = "forward"' in https
+
+
 def test_execution_role_can_read_api_key_secrets(tf_text):
     policy = _block(tf_text, 'resource "aws_iam_role_policy" "airw_execution_secrets"')
     for resource in ("anthropic_api_key", "synq_api_keys", "synq_admin_api_key"):

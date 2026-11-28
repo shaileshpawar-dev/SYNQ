@@ -318,14 +318,33 @@ resource "aws_lb_target_group" "airw_api" {
   }
 }
 
+# Port 80. Without a domain (var.domain_name unset) it forwards to the app,
+# exactly as before. With a domain, the ACM cert + 443 listener below are
+# created and this listener only redirects (HTTP 301) to HTTPS.
 resource "aws_lb_listener" "airw_api" {
   load_balancer_arn = aws_lb.airw_api.arn
   port              = 80
   protocol          = "HTTP"
 
-  default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.airw_api.arn
+  dynamic "default_action" {
+    for_each = var.domain_name == "" ? [1] : []
+    content {
+      type             = "forward"
+      target_group_arn = aws_lb_target_group.airw_api.arn
+    }
+  }
+
+  dynamic "default_action" {
+    for_each = var.domain_name != "" ? [1] : []
+    content {
+      type = "redirect"
+
+      redirect {
+        port        = "443"
+        protocol    = "HTTPS"
+        status_code = "HTTP_301"
+      }
+    }
   }
 }
 
