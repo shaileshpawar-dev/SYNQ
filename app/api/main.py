@@ -20,6 +20,7 @@ completed yet — they don't fabricate partial results.
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import uuid
@@ -38,8 +39,9 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from app.adapters.job_store import get_job_store
+from app.adapters.job_store import STALE_JOB_ERROR, get_job_store, stale_job_minutes
 from app.adapters.llm import describe_configured_llm, get_llm  # noqa: F401  (get_llm: patched by tests)
+from app.adapters.memory_store import get_memory_store
 from app.adapters.trace_store import get_trace_store
 from app.api.dashboard import DASHBOARD_HTML
 from app.api.security import (
@@ -68,9 +70,19 @@ def load_env_for_serving() -> bool:
     return True
 
 
+def recover_stale_jobs() -> int:
+    """#28: runs left queued/running by a restart are marked failed at
+    startup instead of staying 'running' forever."""
+    count = get_job_store().recover_stale(stale_job_minutes())
+    if count:
+        logging.getLogger(__name__).warning("marked %d stale job(s) as failed: %s", count, STALE_JOB_ERROR)
+    return count
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     load_env_for_serving()
+    recover_stale_jobs()
     yield
 
 
@@ -367,6 +379,7 @@ def delete_research(run_id: str, _role: str = Depends(require_admin_key)) -> Res
     if not get_job_store().delete(run_id):
         raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
     get_trace_store().delete(run_id)
+    get_memory_store().remove_run(run_id)  # #14: a deleted run leaves no memories behind
     return Response(status_code=204)
 
 

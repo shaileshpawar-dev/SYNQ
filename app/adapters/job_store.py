@@ -33,6 +33,20 @@ _STAGE_ORDER = ["intent", "plan", "run_agents", "fuse", "reason", "verify",
                 "bump_loop", "reflect", "memory", "report"]
 
 
+STALE_JOB_ERROR = "interrupted by server restart"
+DEFAULT_STALE_JOB_MINUTES = 30
+
+
+def stale_job_minutes() -> float:
+    import os
+    raw = (os.environ.get("STALE_JOB_MINUTES") or "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_STALE_JOB_MINUTES
+        return value if value > 0 else DEFAULT_STALE_JOB_MINUTES
+    except ValueError:
+        return DEFAULT_STALE_JOB_MINUTES
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -149,6 +163,21 @@ class JobStore:
         with closing(self._connect()) as conn:
             row = conn.execute(sql, params).fetchone()
             return int(row[0]) if row else 0
+
+    def recover_stale(self, older_than_minutes: float) -> int:
+        """#28: marks queued/running jobs created more than
+        `older_than_minutes` ago as failed — they were interrupted by a
+        server restart and nothing will ever finish them. Returns the count."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)).isoformat()
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET status = ?, completed_at = ?, error = ? "
+                "WHERE status IN (?, ?) AND created_at < ?",
+                (JobStatus.FAILED.value, _now(), STALE_JOB_ERROR,
+                 JobStatus.QUEUED.value, JobStatus.RUNNING.value, cutoff),
+            )
+            conn.commit()
+            return cur.rowcount
 
     def list_recent(self, limit: int = 20) -> list[ResearchJob]:
         with closing(self._connect()) as conn:

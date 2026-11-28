@@ -272,6 +272,32 @@ class MemoryStore:
             for _, r in scored[:limit]
         ]
 
+    def remove_run(self, run_id: str) -> dict:
+        """#14: removes a deleted run's contribution to memory. The run id is
+        dropped from every semantic memory's source_run_ids; a memory left
+        with no source run is deleted. The run's episode row is removed too."""
+        updated = deleted = 0
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT memory_id, source_run_ids FROM semantic_memories").fetchall()
+            for memory_id, raw in rows:
+                src_ids = json.loads(raw)
+                if run_id not in src_ids:
+                    continue
+                remaining = [r for r in src_ids if r != run_id]
+                if remaining:
+                    conn.execute(
+                        "UPDATE semantic_memories SET source_run_ids = ?, "
+                        "support_count = MAX(support_count - 1, 1) WHERE memory_id = ?",
+                        (json.dumps(remaining), memory_id),
+                    )
+                    updated += 1
+                else:
+                    conn.execute("DELETE FROM semantic_memories WHERE memory_id = ?", (memory_id,))
+                    deleted += 1
+            conn.execute("DELETE FROM episodes WHERE run_id = ?", (run_id,))
+            conn.commit()
+        return {"memories_updated": updated, "memories_deleted": deleted}
+
 
 class PostgresMemoryStore:
     """
@@ -418,6 +444,28 @@ class PostgresMemoryStore:
              json.dumps(mem.related_concepts), mem.support_count, mem.created_at, mem.updated_at),
         )
         return mem
+
+    def remove_run(self, run_id: str) -> dict:
+        """#14: same contract as MemoryStore.remove_run."""
+        rows = self._conn.execute(
+            "SELECT memory_id, source_run_ids FROM semantic_memories WHERE source_run_ids @> %s::jsonb",
+            (json.dumps([run_id]),),
+        ).fetchall()
+        updated = deleted = 0
+        for memory_id, src_ids in rows:
+            remaining = [r for r in src_ids if r != run_id]
+            if remaining:
+                self._conn.execute(
+                    "UPDATE semantic_memories SET source_run_ids = %s::jsonb, "
+                    "support_count = GREATEST(support_count - 1, 1) WHERE memory_id = %s",
+                    (json.dumps(remaining), memory_id),
+                )
+                updated += 1
+            else:
+                self._conn.execute("DELETE FROM semantic_memories WHERE memory_id = %s", (memory_id,))
+                deleted += 1
+        self._conn.execute("DELETE FROM episodes WHERE run_id = %s", (run_id,))
+        return {"memories_updated": updated, "memories_deleted": deleted}
 
     def retrieve_relevant_memories(self, user_id: str, query: str, limit: int = 3) -> list[SemanticMemory]:
         rows = self._conn.execute(
