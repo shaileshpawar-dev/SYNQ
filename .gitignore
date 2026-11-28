@@ -11,6 +11,7 @@ data/
 .ruff_cache/
 *.egg-info/
 .venv/
+.venv*/
 
 # Terraform: state files store every resource attribute in PLAINTEXT,
 # including ones marked "sensitive" in .tf (that flag only masks CLI/plan
