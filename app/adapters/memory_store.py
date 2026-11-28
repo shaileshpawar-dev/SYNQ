@@ -68,8 +68,11 @@ class MemoryStore:
         self._db_path = db_path
         self._init_schema()
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._db_path, timeout=30.0)
+
     def _init_schema(self) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS episodes (
@@ -117,7 +120,7 @@ class MemoryStore:
 
     def record(self, run_id: str, user_id: str, query: str,
                primary_intent: str, confidence: float) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO episodes "
                 "(run_id, user_id, query, primary_intent, confidence, created_at) "
@@ -130,7 +133,7 @@ class MemoryStore:
     def similar_past_queries(self, user_id: str, primary_intent: str, limit: int = 3) -> list[dict]:
         """Exact-intent-match recall — same scope as the original prototype.
         Semantic recall via embeddings is Phase 2 scope."""
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM episodes WHERE user_id = ? AND primary_intent = ? "
@@ -147,7 +150,7 @@ class MemoryStore:
         (no LLM call) so it can execute after every episode without
         adding latency.
         """
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT primary_intent, COUNT(*) as n FROM episodes WHERE user_id = ? "
@@ -173,7 +176,7 @@ class MemoryStore:
 
     def get_semantic_profile(self, user_id: str) -> dict[str, str]:
         """Long-term profile read path — consolidated facts, not raw episodes."""
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT fact_key, fact_value FROM semantic_facts WHERE user_id = ?", (user_id,),
@@ -194,7 +197,7 @@ class MemoryStore:
         """
         memory_id = _memory_id(user_id, concept)
         now = datetime.now(timezone.utc).isoformat()
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             existing = conn.execute(
                 "SELECT * FROM semantic_memories WHERE memory_id = ?", (memory_id,)
@@ -244,7 +247,7 @@ class MemoryStore:
         embedding similarity. Only memories with actual overlap are
         returned — an unrelated query gets an empty list, not the whole
         store, matching 'only retrieve relevant memories.'"""
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM semantic_memories WHERE user_id = ?", (user_id,)

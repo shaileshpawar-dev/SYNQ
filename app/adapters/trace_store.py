@@ -38,8 +38,11 @@ class TraceStore:
         ("reasoning_strategy", "ALTER TABLE traces ADD COLUMN reasoning_strategy TEXT"),
     ]
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._db_path, timeout=30.0)
+
     def _init_schema(self) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS traces (
@@ -90,7 +93,7 @@ class TraceStore:
             for t in state.tool_calls
         ]
         eval_scores = state.eval_scores
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO traces "
                 "(run_id, query, started_at, finished_at, node_timings_ms, agent_calls, "
@@ -116,7 +119,7 @@ class TraceStore:
             conn.commit()
 
     def get(self, run_id: str) -> dict | None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM traces WHERE run_id = ?", (run_id,)).fetchone()
             if not row:
@@ -131,12 +134,12 @@ class TraceStore:
         """Best-effort removal of one run's trace — a queued/failed run
         may never have had one recorded, so this doesn't report whether
         a row existed (JobStore.delete is the source of truth for that)."""
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute("DELETE FROM traces WHERE run_id = ?", (run_id,))
             conn.commit()
 
     def list_recent(self, limit: int = 20) -> list[dict]:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT run_id, query, started_at, finished_at, verification_loops, "

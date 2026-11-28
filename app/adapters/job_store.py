@@ -43,8 +43,11 @@ class JobStore:
         self._db_path = db_path
         self._init_schema()
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._db_path, timeout=30.0)
+
     def _init_schema(self) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS jobs (
@@ -66,7 +69,7 @@ class JobStore:
 
     def create(self, run_id: str, query: str, user_id: str) -> ResearchJob:
         job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=JobStatus.QUEUED)
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
@@ -76,7 +79,7 @@ class JobStore:
         return job
 
     def mark_running(self, run_id: str) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "UPDATE jobs SET status = ?, started_at = ? WHERE run_id = ?",
                 (JobStatus.RUNNING.value, _now(), run_id),
@@ -88,7 +91,7 @@ class JobStore:
             progress = min((_STAGE_ORDER.index(stage) + 1) / len(_STAGE_ORDER), 1.0)
         except ValueError:
             progress = 0.0
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             # Never let progress move backwards (a verification retry can
             # revisit run_agents/bump_loop after already reaching a later stage).
             row = conn.execute("SELECT progress FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
@@ -99,16 +102,16 @@ class JobStore:
             )
             conn.commit()
 
-    def mark_completed(self, run_id: str, result: dict) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+    def mark_completed(self, run_id: str, result: dict, error: str | None = None) -> None:
+        with closing(self._connect()) as conn:
             conn.execute(
-                "UPDATE jobs SET status = ?, completed_at = ?, progress = 1.0, result_json = ? WHERE run_id = ?",
-                (JobStatus.COMPLETED.value, _now(), json.dumps(result), run_id),
+                "UPDATE jobs SET status = ?, completed_at = ?, progress = 1.0, result_json = ?, error = ? WHERE run_id = ?",
+                (JobStatus.COMPLETED.value, _now(), json.dumps(result), error, run_id),
             )
             conn.commit()
 
     def mark_failed(self, run_id: str, error: str) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "UPDATE jobs SET status = ?, completed_at = ?, error = ? WHERE run_id = ?",
                 (JobStatus.FAILED.value, _now(), error, run_id),
@@ -116,7 +119,7 @@ class JobStore:
             conn.commit()
 
     def get(self, run_id: str) -> ResearchJob | None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
             if not row:
@@ -127,13 +130,13 @@ class JobStore:
         """Removes exactly one run by id. Returns whether a row was
         actually deleted, so the API layer can 404 on an unknown id
         rather than silently succeeding."""
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             cur = conn.execute("DELETE FROM jobs WHERE run_id = ?", (run_id,))
             conn.commit()
             return cur.rowcount > 0
 
     def list_recent(self, limit: int = 20) -> list[ResearchJob]:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,),

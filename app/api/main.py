@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import uuid
 
+from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
@@ -34,6 +35,8 @@ from app.core import evaluation
 from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
 from app.core.graph import run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
+
+load_dotenv()
 
 app = FastAPI(
     title="SYNQ",
@@ -61,6 +64,7 @@ class StatusResponse(BaseModel):
     progress: float
     current_stage: str | None
     error: str | None
+    quality_passed: bool | None = None
 
 
 def _evidence_stance(claim: str, cluster: str, contradictions: list[str]) -> str:
@@ -114,6 +118,40 @@ def _build_result(state: PipelineState) -> dict:
                 for t in state.plan.subtasks
             ],
         }
+    active_llm = get_llm()
+    model_used = state.reasoning.model_used if state.reasoning else ""
+    provider_error = state.reasoning.provider_error if state.reasoning else None
+
+    if active_llm.name == "stub:deterministic":
+        llm_inference_succeeded = True
+    else:
+        llm_inference_succeeded = (
+            provider_error is None
+            and "failed" not in model_used
+            and not model_used.startswith("template:deterministic")
+        )
+
+    grounding_verified = state.verification.all_claims_supported if state.verification else False
+    faithfulness = state.eval_scores.faithfulness if state.eval_scores else None
+    citation_accuracy = state.eval_scores.citation_accuracy if state.eval_scores else None
+
+    quality_passed = (
+        bool(state.final_report_markdown)
+        and llm_inference_succeeded
+        and grounding_verified
+        and (faithfulness is None or faithfulness >= 0.50)
+    )
+
+    quality_gate = {
+        "passed": quality_passed,
+        "workflow_completed": bool(state.final_report_markdown),
+        "llm_inference_succeeded": llm_inference_succeeded,
+        "provider_error": provider_error,
+        "grounding_verified": grounding_verified,
+        "faithfulness": faithfulness,
+        "citation_accuracy": citation_accuracy,
+    }
+
     return {
         "final_report_markdown": state.final_report_markdown,
         "verification_loops": state.verification_loops,
@@ -138,6 +176,7 @@ def _build_result(state: PipelineState) -> dict:
         "reflection": state.reflection.model_dump() if state.reflection else None,
         "memories_retrieved": [m.model_dump() for m in state.retrieved_memories],
         "semantic_memories_consolidated": state.semantic_memories_consolidated,
+        "quality_gate": quality_gate,
     }
 
 
@@ -150,7 +189,9 @@ def _execute_research_job(run_id: str, query: str, user_id: str) -> None:
     try:
         state = run_pipeline(query, user_id=user_id, run_id=run_id,
                               on_stage=lambda stage: job_store.update_stage(run_id, stage))
-        job_store.mark_completed(run_id, _build_result(state))
+        result = _build_result(state)
+        provider_err = state.reasoning.provider_error if state.reasoning else None
+        job_store.mark_completed(run_id, result, error=provider_err)
     except Exception as e:  # a failed run is a structured error state, not a crashed process
         job_store.mark_failed(run_id, f"{type(e).__name__}: {e}")
 
@@ -203,8 +244,19 @@ def get_research_status(run_id: str) -> StatusResponse:
     job = get_job_store().get(run_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
-    return StatusResponse(run_id=job.run_id, status=job.status, progress=job.progress,
-                           current_stage=job.current_stage, error=job.error)
+    quality_passed = None
+    if job.result and isinstance(job.result, dict):
+        qg = job.result.get("quality_gate")
+        if isinstance(qg, dict):
+            quality_passed = qg.get("passed")
+    return StatusResponse(
+        run_id=job.run_id,
+        status=job.status,
+        progress=job.progress,
+        current_stage=job.current_stage,
+        error=job.error,
+        quality_passed=quality_passed,
+    )
 
 
 @app.get("/research/{run_id}/report")

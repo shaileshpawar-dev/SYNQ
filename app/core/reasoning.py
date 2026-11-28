@@ -101,6 +101,13 @@ def _template_fallback(fused: FusedKnowledge, requires_recommendation: bool) -> 
     )
 
 
+def _sanitize_error(msg: str) -> str:
+    # Redact query params like key=... or api_key=... or Authorization headers
+    msg = re.sub(r"(key|api_key|token|auth)=([a-zA-Z0-9_\-]+)", r"\1=REDACTED", msg, flags=re.IGNORECASE)
+    msg = re.sub(r"(Bearer\s+)[a-zA-Z0-9_\-\.]+", r"\1REDACTED", msg, flags=re.IGNORECASE)
+    return msg
+
+
 def reason(fused: FusedKnowledge, requires_recommendation: bool, llm: LLM) -> ReasoningOutput:
     if llm.name == "stub:deterministic":
         return _template_fallback(fused, requires_recommendation)
@@ -141,9 +148,13 @@ def reason(fused: FusedKnowledge, requires_recommendation: bool, llm: LLM) -> Re
         # (confirmed the hard way: `docker logs` showed only the generic
         # fallback string, zero diagnostic detail, for a real Gemini 404
         # this exact bare except previously swallowed silently).
+        err_type = type(e).__name__
+        err_detail = _sanitize_error(str(e))
+        provider_err = f"{err_type}: {err_detail}"
         logging.getLogger(__name__).warning(
-            "reasoning LLM call failed for %s: %s: %s", llm.name, type(e).__name__, e,
+            "reasoning LLM call failed for %s: %s", llm.name, provider_err,
         )
         fallback = _template_fallback(fused, requires_recommendation)
         fallback.model_used = f"template:deterministic (llm call to {llm.name} failed)"
+        fallback.provider_error = provider_err
         return fallback

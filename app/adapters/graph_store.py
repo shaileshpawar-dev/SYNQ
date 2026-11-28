@@ -47,10 +47,18 @@ class GraphStore(ABC):
         multi-hop graph traversal, not a flat lookup."""
         ...
 
+    @abstractmethod
+    def is_empty(self) -> bool:
+        """Returns True if the graph store contains no documents/nodes."""
+        ...
+
 
 class NetworkXGraphStore(GraphStore):
     def __init__(self):
         self.g = nx.Graph()
+
+    def is_empty(self) -> bool:
+        return len(self.g.nodes) == 0
 
     def add_doc(self, doc_id: str, title: str, text: str, source_type: str) -> None:
         doc_node = f"doc::{title}"
@@ -114,6 +122,12 @@ class Neo4jGraphStore(GraphStore):
                 id=doc_id, title=title, source_type=source_type,
                 keywords=_salient_keywords(text),
             )
+
+    def is_empty(self) -> bool:
+        with self._driver.session() as session:
+            result = session.run("MATCH (n) RETURN count(n) > 0 AS has_nodes LIMIT 1")
+            record = result.single()
+            return not record["has_nodes"] if record else True
 
     def related(self, query: str, depth: int = 2, limit: int = 5) -> list[dict]:
         q_terms = _salient_keywords(query, top_n=10)

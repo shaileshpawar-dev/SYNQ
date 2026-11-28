@@ -71,12 +71,16 @@ def timed_node(name: str):
 
 
 def _ensure_corpus_seeded(store, graph) -> None:
-    # Idempotent-ish for the demo: only seed if the store looks empty.
+    # Seed vector store if empty
     if not store.search("memory", k=1):
         for doc in SEED_DOCS:
             store.add(doc["id"], doc["text"], {"title": doc["title"], "source_type": doc["source_type"]})
-            graph.add_doc(doc["id"], doc["title"], doc["text"], doc["source_type"])
         store.persist()
+
+    # Seed graph store independently if empty (e.g. in-memory graph after server restart)
+    if hasattr(graph, "is_empty") and graph.is_empty():
+        for doc in SEED_DOCS:
+            graph.add_doc(doc["id"], doc["title"], doc["text"], doc["source_type"])
 
 
 def node_intent(state: PipelineState) -> dict:

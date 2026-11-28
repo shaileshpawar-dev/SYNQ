@@ -127,6 +127,7 @@ class ReasoningOutput(BaseModel):
     recommendation: str = ""
     recommendation_rationale: str = ""
     model_used: str = ""  # which LLM/adapter actually produced this
+    provider_error: str | None = None
 
 
 class VerificationResult(BaseModel):
