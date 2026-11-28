@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import time
 
+from app.adapters.graph_store import first_sentence
 from app.core.models import AgentResult, Evidence, SubTask
 from app.tools.base import ToolError
 from app.tools.registry import ToolRegistry
@@ -64,7 +65,7 @@ class ResearchAgent(BaseAgent):
         hits = out["hits"]
         evidence = [
             Evidence(
-                claim=h["text"].split(". ")[0] + ".",
+                claim=first_sentence(h["text"]),
                 source="curated_paper_corpus",
                 source_detail=h["title"],
                 confidence=round(min(0.6 + h["score"], 0.95), 2),
@@ -87,7 +88,7 @@ class KnowledgeAgent(BaseAgent):
         hits = out["hits"]
         evidence = [
             Evidence(
-                claim=h["text"].split(". ")[0] + ".",
+                claim=first_sentence(h["text"]),
                 source=h["source_type"],
                 source_detail=h["title"],
                 confidence=round(min(0.65 + h["score"], 0.9), 2),
@@ -218,23 +219,30 @@ class WebSearchAgent(BaseAgent):
 
 
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+# Only measurable quantities: a range counts only when it carries one of
+# these units, so versions ("3.11 and 3.12"), model names ("GPT-4 and 5")
+# and year spans ("2023-2024") never become "computed" evidence (#23).
+_UNITS = ("ms", "milliseconds", "millisecond", "s", "sec", "secs", "seconds", "second", "minutes", "minute",
+          "min", "hours", "hour", "h", "days", "day", "%", "percent", "gb", "mb", "kb", "tb", "gib", "mib",
+          "qps", "rps", "tps", "ops", "requests", "tokens", "users", "nodes", "usd", "dollars")
+_UNIT_RE = "|".join(sorted((re.escape(u) for u in _UNITS), key=len, reverse=True))
 _RANGE_RE = re.compile(
-    rf"(?:between\s+)?(?P<a>{_NUM})\s*(?P<unit_a>[a-zA-Z%]+)?\s*(?:-|–|—|to|and)\s*(?P<b>{_NUM})\s*(?P<unit>[a-zA-Z%]+)?",
+    rf"(?<![\w.])(?:between\s+)?(?P<a>{_NUM})\s*(?:{_UNIT_RE})?\s*(?:-|–|—|\bto\b|\band\b)\s*"
+    rf"(?P<b>{_NUM})\s*(?P<unit>{_UNIT_RE})(?![\w])",
     re.IGNORECASE,
 )
 
 
 def extract_numeric_ranges(text: str) -> list[tuple[float, float, str]]:
-    """Numeric ranges such as '20-80 ms', '20–80ms', '1,000 to 3,000 ms' or
-    'between 5 and 10 seconds' as (low, high, unit). Unit may be ''."""
+    """Numeric ranges with a unit, such as '20-80 ms', '20–80ms', '1,000 to
+    3,000 ms' or 'between 5 and 10 seconds', as (low, high, unit)."""
     ranges = []
     for m in _RANGE_RE.finditer(text or ""):
         a = float(m.group("a").replace(",", ""))
         b = float(m.group("b").replace(",", ""))
-        unit = (m.group("unit") or m.group("unit_a") or "").strip()
         if a == b:
             continue
-        ranges.append((min(a, b), max(a, b), unit))
+        ranges.append((min(a, b), max(a, b), m.group("unit").strip()))
     return ranges
 
 

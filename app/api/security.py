@@ -69,8 +69,14 @@ def named_user_keys() -> list[tuple[str, str]]:
             continue
         name, sep, key = entry.partition(":")
         name, key = (name.strip(), key.strip()) if sep else (UNNAMED_KEY_USER, name.strip())
+        name = name or UNNAMED_KEY_USER
+        if name == ADMIN_NAME:
+            # "admin" is the admin key's identity; a user key with that name
+            # would read every run the admin created. Never accept it.
+            logger.warning("ignoring a SYNQ_API_KEYS entry named %r: the name is reserved", ADMIN_NAME)
+            continue
         if key:
-            out.append((name or UNNAMED_KEY_USER, key))
+            out.append((name, key))
     return out
 
 

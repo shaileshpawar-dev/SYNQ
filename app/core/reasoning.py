@@ -91,7 +91,9 @@ def _template_fallback(fused: FusedKnowledge, requires_recommendation: bool) -> 
             table,
             key=lambda r: (int(r["evidence_count"]), len({e.source for e in fused.clusters[r["topic"]]})),
         )
-        n_sources = len({e.source for e in fused.clusters[best["topic"]]})
+        # "computed" evidence is arithmetic on the question's own numbers,
+        # not an independent source.
+        n_sources = len({e.source for e in fused.clusters[best["topic"]] if e.source != "computed"})
         if n_sources >= 2:
             recommendation = best["topic"]
             rationale = (
