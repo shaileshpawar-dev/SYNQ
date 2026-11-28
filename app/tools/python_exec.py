@@ -13,10 +13,14 @@ pattern as this codebase's other environment-dependent adapters):
   - Import allowlist: the submitted code is parsed with `ast` inside the
     child *before* execution; only a fixed set of safe stdlib modules
     (math, statistics, json, re, itertools, collections, decimal,
-    fractions, random) may be imported, and dunder attribute access
-    (`__class__`, `__globals__`, `__subclasses__`, ...) — the standard
-    route to sandbox escapes in restricted-exec setups — is rejected
-    outright, along with exec/eval/compile/__import__/open/input.
+    fractions, random) may be imported, and nothing is pre-imported into
+    the code's globals. Every underscore-prefixed attribute access
+    (`__class__`, `__globals__`, and single-underscore module internals
+    such as `collections._sys`, which reach `os`) is rejected outright,
+    as are `.format`/`.format_map` (format strings can traverse
+    attributes) and exec/eval/compile/__import__/open/input/getattr.
+  - This is not an OS-level sandbox and must not be exposed to untrusted
+    input: the checks above are language-level only.
   - No filesystem access: `open` is not in the restricted builtins.
   - No network access: no network-capable module is on the allowlist,
     so user code cannot import one — but this is enforced by import
@@ -47,6 +51,7 @@ import ast, builtins, contextlib, io, json, sys
 SAFE_MODULES = {"math", "statistics", "json", "re", "itertools", "collections", "decimal", "fractions", "random"}
 FORBIDDEN_NAMES = {"exec", "eval", "compile", "__import__", "open", "input",
                     "globals", "locals", "vars", "getattr", "setattr", "delattr", "breakpoint"}
+FORBIDDEN_ATTRS = {"format", "format_map"}
 ALLOWED_BUILTINS = ["abs", "min", "max", "sum", "len", "range", "round", "sorted", "reversed",
                      "list", "dict", "set", "tuple", "str", "int", "float", "bool", "complex",
                      "enumerate", "zip", "map", "filter", "print", "any", "all", "pow", "divmod",
@@ -71,8 +76,15 @@ def _check(tree):
                     raise ValueError(f"import of '{n}' is not permitted in this sandbox")
         if isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
             raise ValueError(f"use of '{node.id}' is not permitted in this sandbox")
-        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            raise ValueError(f"access to '{node.attr}' is not permitted in this sandbox")
+        if isinstance(node, ast.Attribute):
+            # Any underscore-prefixed attribute, not only dunders: module
+            # internals such as collections._sys / random._os reach os.
+            if node.attr.startswith("_"):
+                raise ValueError(f"access to '{node.attr}' is not permitted in this sandbox")
+            # str.format / format_map can traverse attributes from inside a
+            # format string ("{0.__class__}"), out of reach of this AST check.
+            if node.attr in FORBIDDEN_ATTRS:
+                raise ValueError(f"use of '.{node.attr}' is not permitted in this sandbox")
 
 def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     top = name.split(".")[0]
@@ -87,9 +99,9 @@ try:
     _check(tree)
     safe_builtins = {name: getattr(builtins, name) for name in ALLOWED_BUILTINS if hasattr(builtins, name)}
     safe_builtins["__import__"] = _safe_import
+    # Modules are deliberately NOT pre-injected: code must import them
+    # through _safe_import, so only the allowlist is ever reachable.
     g = {"__builtins__": safe_builtins}
-    for mod_name in SAFE_MODULES:
-        g[mod_name] = __import__(mod_name)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         exec(compile(tree, "<synq_python_tool>", "exec"), g, g)
@@ -111,8 +123,10 @@ class PythonExecuteTool(Tool):
     description = ("Runs Python for numerical/statistical computation in a sandboxed "
                     "subprocess: stdlib-only (math/statistics/json/re/itertools/collections/"
                     "decimal/fractions/random), no filesystem/network/subprocess access, no "
-                    "eval/exec/dunder access. Assign to a variable named `result` to return a "
-                    "value; anything printed is also captured.")
+                    "eval/exec/underscore-attribute access; import modules explicitly. Assign "
+                    "to a variable named `result` to return a value; anything printed is also "
+                    "captured. This is not an OS-level sandbox and must not be exposed to "
+                    "untrusted input.")
     safety = ToolSafety.RESTRICTED
     timeout_s = 8.0
 
