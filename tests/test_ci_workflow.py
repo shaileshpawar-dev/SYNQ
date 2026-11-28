@@ -86,7 +86,9 @@ def test_deploy_refuses_to_run_without_a_remote_backend(wf):
 
 def test_gpg_passphrase_never_on_the_command_line(raw):
     assert '--passphrase "' not in raw
-    assert raw.count("--passphrase-fd 0") == 2
+    gpg_lines = [line for line in raw.splitlines() if "| gpg " in line]
+    assert len(gpg_lines) == 2  # encrypt + decrypt
+    assert all("--passphrase-fd 0" in line for line in gpg_lines)
 
 
 def test_plan_is_not_copied_to_public_step_summary(raw):
