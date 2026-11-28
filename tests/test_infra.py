@@ -56,9 +56,14 @@ def test_api_key_secrets_exist(tf_text, resource):
     ("SYNQ_ADMIN_API_KEY", "synq_admin_api_key"),
 ])
 def test_api_keys_injected_into_task_definition(tf_text, env, resource):
+    # Phase 2 (#5) moved the secrets list into locals so the Gemini secret
+    # can be appended conditionally; the task definition uses that list.
     task = _block(tf_text, 'resource "aws_ecs_task_definition" "airw_api"')
+    assert "secrets = local.task_secrets" in task
+    start = tf_text.index("base_task_secrets = [")
+    base = tf_text[start:tf_text.index("gemini_task_secrets", start)]
     assert re.search(
-        rf'name\s*=\s*"{env}"\s*\n\s*valueFrom\s*=\s*aws_secretsmanager_secret\.{resource}\.arn', task
+        rf'name\s*=\s*"{env}"\s*\n\s*valueFrom\s*=\s*aws_secretsmanager_secret\.{resource}\.arn', base
     ), f"{env} not injected from Secrets Manager"
 
 
@@ -87,5 +92,34 @@ def test_https_listener_forwards_and_is_domain_gated(tf_text):
 
 def test_execution_role_can_read_api_key_secrets(tf_text):
     policy = _block(tf_text, 'resource "aws_iam_role_policy" "airw_execution_secrets"')
+    assert "Resource = local.readable_secret_arns" in policy
+    start = tf_text.index("readable_secret_arns = concat(")
+    arns = tf_text[start:tf_text.index("\n  )", start)]
     for resource in ("anthropic_api_key", "synq_api_keys", "synq_admin_api_key"):
-        assert f"aws_secretsmanager_secret.{resource}.arn" in policy
+        assert f"aws_secretsmanager_secret.{resource}.arn" in arns
+    assert "aws_secretsmanager_secret.gemini_api_key[*].arn" in arns
+
+
+# --- #5: optional Gemini key ------------------------------------------------------
+
+def test_gemini_key_is_optional_sensitive_and_count_gated(tf_text):
+    var = _block(tf_text, 'variable "gemini_api_key"')
+    assert re.search(r"sensitive\s*=\s*true", var)
+    assert re.search(r'default\s*=\s*""', var)
+    for res in ('resource "aws_secretsmanager_secret" "gemini_api_key"',
+                'resource "aws_secretsmanager_secret_version" "gemini_api_key"'):
+        assert "local.gemini_enabled ? 1 : 0" in _block(tf_text, res)
+    assert 'gemini_enabled = nonsensitive(var.gemini_api_key != "")' in tf_text
+
+
+def test_gemini_secret_injected_only_when_created(tf_text):
+    assert ('for s in aws_secretsmanager_secret.gemini_api_key : '
+            '{ name = "GEMINI_API_KEY", valueFrom = s.arn }') in tf_text
+    assert re.search(r"task_secrets\s*=\s*concat\(local\.base_task_secrets, local\.gemini_task_secrets\)", tf_text)
+
+
+def test_gemini_model_and_backend_are_variables(tf_text):
+    task = _block(tf_text, 'resource "aws_ecs_task_definition" "airw_api"')
+    assert '{ name = "GEMINI_MODEL", value = var.gemini_model }' in task
+    assert '{ name = "LLM_BACKEND", value = var.llm_backend }' in task
+    assert re.search(r'default\s*=\s*"anthropic"', _block(tf_text, 'variable "llm_backend"'))

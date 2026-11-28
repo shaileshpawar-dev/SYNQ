@@ -87,6 +87,68 @@ resource "aws_secretsmanager_secret_version" "synq_admin_api_key" {
   secret_string = var.synq_admin_api_key
 }
 
+# Optional Gemini key (review item #5). The Bedrock path is blocked at the
+# account level, so production can use LLM_BACKEND=gemini instead: set
+# llm_backend = "gemini" and this key. When the key is empty, no secret is
+# created and GEMINI_API_KEY is not injected.
+variable "gemini_api_key" {
+  description = "Optional. Gemini API key; pass via TF_VAR_gemini_api_key. Leave empty to not create the secret."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "gemini_model" {
+  description = "Gemini model id used when llm_backend = \"gemini\""
+  type        = string
+  default     = "gemini-3.6-flash"
+}
+
+locals {
+  # Only whether a key is set is revealed here, never the key itself.
+  gemini_enabled = nonsensitive(var.gemini_api_key != "")
+}
+
+resource "aws_secretsmanager_secret" "gemini_api_key" {
+  count = local.gemini_enabled ? 1 : 0
+  name  = "airw/gemini-api-key"
+}
+
+resource "aws_secretsmanager_secret_version" "gemini_api_key" {
+  count         = local.gemini_enabled ? 1 : 0
+  secret_id     = aws_secretsmanager_secret.gemini_api_key[0].id
+  secret_string = var.gemini_api_key
+}
+
+locals {
+  base_task_secrets = [
+    {
+      name      = "ANTHROPIC_API_KEY"
+      valueFrom = aws_secretsmanager_secret.anthropic_api_key.arn
+    },
+    {
+      name      = "SYNQ_API_KEYS"
+      valueFrom = aws_secretsmanager_secret.synq_api_keys.arn
+    },
+    {
+      name      = "SYNQ_ADMIN_API_KEY"
+      valueFrom = aws_secretsmanager_secret.synq_admin_api_key.arn
+    },
+  ]
+  gemini_task_secrets = [
+    for s in aws_secretsmanager_secret.gemini_api_key : { name = "GEMINI_API_KEY", valueFrom = s.arn }
+  ]
+  task_secrets = concat(local.base_task_secrets, local.gemini_task_secrets)
+  readable_secret_arns = concat(
+    [
+      aws_secretsmanager_secret.anthropic_api_key.arn,
+      aws_secretsmanager_secret.synq_api_keys.arn,
+      aws_secretsmanager_secret.synq_admin_api_key.arn,
+    ],
+    aws_secretsmanager_secret.gemini_api_key[*].arn,
+  )
+}
+
 resource "aws_ecs_cluster" "airw" {
   name = "airw-cluster"
 }
@@ -162,13 +224,9 @@ resource "aws_iam_role_policy" "airw_execution_secrets" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect = "Allow"
-      Action = ["secretsmanager:GetSecretValue"]
-      Resource = [
-        aws_secretsmanager_secret.anthropic_api_key.arn,
-        aws_secretsmanager_secret.synq_api_keys.arn,
-        aws_secretsmanager_secret.synq_admin_api_key.arn,
-      ]
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = local.readable_secret_arns
     }]
   })
 }
@@ -200,23 +258,11 @@ resource "aws_ecs_task_definition" "airw_api" {
         { name = "MEMORY_STORE_BACKEND", value = var.memory_store_backend },
         { name = "GRAPH_STORE_BACKEND", value = var.graph_store_backend },
         { name = "LLM_BACKEND", value = var.llm_backend },
+        { name = "GEMINI_MODEL", value = var.gemini_model },
         { name = "POSTGRES_DSN", value = var.postgres_dsn },
       ]
 
-      secrets = [
-        {
-          name      = "ANTHROPIC_API_KEY"
-          valueFrom = aws_secretsmanager_secret.anthropic_api_key.arn
-        },
-        {
-          name      = "SYNQ_API_KEYS"
-          valueFrom = aws_secretsmanager_secret.synq_api_keys.arn
-        },
-        {
-          name      = "SYNQ_ADMIN_API_KEY"
-          valueFrom = aws_secretsmanager_secret.synq_admin_api_key.arn
-        },
-      ]
+      secrets = local.task_secrets
 
       logConfiguration = {
         logDriver = "awslogs"
@@ -255,7 +301,14 @@ variable "graph_store_backend" {
 }
 
 variable "llm_backend" {
-  default = "anthropic" # set to "bedrock" to use the BedrockLLM adapter instead of direct Anthropic API
+  # anthropic (needs anthropic_api_key) | gemini (needs gemini_api_key) |
+  # bedrock (needs model access on the AWS account — currently blocked).
+  default = "anthropic"
+
+  validation {
+    condition     = contains(["anthropic", "gemini", "bedrock"], var.llm_backend)
+    error_message = "llm_backend must be anthropic, gemini or bedrock."
+  }
 }
 
 variable "postgres_dsn" {

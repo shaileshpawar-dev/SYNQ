@@ -144,7 +144,8 @@ def test_docker_compose_app_forwards_gemini_env_vars():
     assert "GEMINI_MODEL" in env_vars
 
     env_by_key = dict(entry.split("=", 1) for entry in env_list)
-    assert env_by_key["LLM_BACKEND"] == "${LLM_BACKEND:-gemini}"
+    # Phase 2 (N4): Compose, Terraform and the app all default to anthropic.
+    assert env_by_key["LLM_BACKEND"] == "${LLM_BACKEND:-anthropic}"
     assert env_by_key["GEMINI_API_KEY"] == "${GEMINI_API_KEY:-}"
     assert env_by_key["GEMINI_MODEL"] == "${GEMINI_MODEL:-gemini-3.6-flash}"
 

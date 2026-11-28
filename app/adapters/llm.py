@@ -219,6 +219,28 @@ class StubLLM(LLM):
         )
 
 
+def describe_configured_llm() -> dict:
+    """What get_llm() would select, from configuration alone — no provider
+    client is constructed and no network call is made (used by /health,
+    #5). `credentials_present` only means the expected key/vars are set;
+    whether the provider accepts them is only known after a real call."""
+    backend = os.environ.get("LLM_BACKEND", "anthropic")
+    if backend == "bedrock":
+        model = os.environ.get("BEDROCK_MODEL_ID", "global.anthropic.claude-sonnet-4-6")
+        # Bedrock resolves AWS credentials lazily (task role, env, profile);
+        # there is no cheap, network-free way to confirm them here.
+        return {"llm_backend": backend, "active_llm": f"bedrock:{model}", "credentials_present": None}
+    if backend == "gemini":
+        has_key = bool(os.environ.get("GEMINI_API_KEY"))
+        model = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
+        return {"llm_backend": backend, "active_llm": f"gemini:{model}" if has_key else StubLLM.name,
+                "credentials_present": has_key}
+    has_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    model = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5")
+    return {"llm_backend": backend, "active_llm": f"claude:{model}" if has_key else StubLLM.name,
+            "credentials_present": has_key}
+
+
 def get_llm() -> LLM:
     """Factory — this is the single call site every node should use."""
     backend = os.environ.get("LLM_BACKEND", "anthropic")

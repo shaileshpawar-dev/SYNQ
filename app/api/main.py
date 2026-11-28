@@ -39,7 +39,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.adapters.job_store import get_job_store
-from app.adapters.llm import get_llm
+from app.adapters.llm import describe_configured_llm, get_llm  # noqa: F401  (get_llm: patched by tests)
 from app.adapters.trace_store import get_trace_store
 from app.api.dashboard import DASHBOARD_HTML
 from app.api.security import (
@@ -272,8 +272,9 @@ def root() -> RedirectResponse:
 
 @app.get("/health")
 def health() -> dict:
-    llm = get_llm()
-    return {"status": "ok", "active_llm": llm.name}
+    """Liveness plus the configured LLM backend (#5). Built from config only:
+    no provider client is created and no network call is made per check."""
+    return {"status": "ok", **describe_configured_llm()}
 
 
 _run_creation_lock = threading.Lock()

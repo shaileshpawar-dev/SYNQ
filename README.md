@@ -639,6 +639,22 @@ Cumulative usage across every LLM call a run makes (not just the last
 one) is tracked via `PipelineState.llm_calls` and rolled up into
 `eval_scores.cost_usd`/`input_tokens`/`output_tokens`/`total_tokens`.
 
+**Defaults and switching.** The default backend is `anthropic` everywhere:
+the app (`app/adapters/llm.py`), `docker-compose.yml` and ECS
+(`infra/main.tf` → `llm_backend`). To use Gemini:
+
+- Locally or in Compose: `LLM_BACKEND=gemini` and `GEMINI_API_KEY` in `.env`.
+- On ECS: `llm_backend = "gemini"` and `gemini_api_key` (sensitive) in
+  your tfvars. Terraform then creates the `airw/gemini-api-key` secret and
+  injects `GEMINI_API_KEY` (plus `GEMINI_MODEL` from `gemini_model`) into
+  the task. With an empty `gemini_api_key`, no secret is created.
+
+`GET /health` reports the configured backend (`llm_backend`,
+`active_llm`, `credentials_present`) from configuration alone — it never
+builds a provider client or makes a network call. Whether a key actually
+works only shows up in a real run's `reasoning_model_used`, the quality
+gate, and `/stats`' `real_llm_inference_rate`.
+
 | Provider | `LLM_BACKEND` | Required env | Verification status |
 |---|---|---|---|
 | Anthropic (direct) | `anthropic` (default) | `ANTHROPIC_API_KEY` | ✅ Real, used throughout this project's own development |
