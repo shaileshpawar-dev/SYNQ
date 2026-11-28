@@ -33,6 +33,16 @@ ESCAPES = {
     "import_os": "import os\nresult = os.getcwd()",
     "getattr": "result = getattr(1, 'real')",
     "single_underscore_attr": "import math\nresult = str(math._private)",
+    # Found by the Phase 1 self-review after the underscore fix:
+    "statistics_sys": "import statistics\nresult = str(statistics.sys.modules['os'])",
+    "fractions_sys": "import fractions\nresult = str(fractions.sys.modules['os'])",
+    "re_enum_sys": "import re\nresult = str(re.enum.sys.modules['os'])",
+    "generator_frame_walk": (
+        "def g():\n"
+        "    yield gen.gi_frame.f_back.f_back.f_globals['sys']\n"
+        "gen = g()\n"
+        "result = str(gen.send(None))"
+    ),
 }
 
 
@@ -60,6 +70,26 @@ def test_modules_are_not_preinjected_into_globals():
 ])
 def test_normal_numeric_code_still_works(code, expected):
     assert _run(code).result == expected
+
+
+def test_child_does_not_inherit_parent_environment(monkeypatch):
+    """Any escape could read os.environ; the child must not see the
+    parent's provider or SYNQ API keys at all."""
+    monkeypatch.setenv("SYNQ_SANDBOX_SENTINEL", "parent-secret-value")
+    from app.tools import python_exec
+    env = python_exec._child_env()
+    assert "SYNQ_SANDBOX_SENTINEL" not in env
+    assert set(env) <= {"SYSTEMROOT"}
+    # And the real child still starts with that minimal environment.
+    assert _run("result = 1 + 1").result == 2
+
+
+def test_python_execute_is_not_registered_by_default(tmp_path):
+    from app.tools.registry_default import build_default_registry
+    registry = build_default_registry(retriever=None, graph=None, memory_store=None)
+    names = {t["name"] for t in registry.list()}
+    assert "python_execute" not in names
+    assert "calculator" in names
 
 
 def test_description_does_not_claim_os_level_isolation():
