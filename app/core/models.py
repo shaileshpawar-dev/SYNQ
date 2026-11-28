@@ -211,6 +211,7 @@ class PipelineState(BaseModel):
     # {"attempt", "query", "agents": [{agent, success, evidence_count}], "evidence_count"}.
     agent_attempts: list[dict] = Field(default_factory=list)
     agent_query: str = ""  # the search query the latest attempt actually used
+    relevance_stats: dict | None = None  # #7: method, threshold, kept/dropped counts — see app/core/relevance.py
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     retrieved_memories: list[SemanticMemory] = Field(default_factory=list)
     semantic_memories_consolidated: int = 0

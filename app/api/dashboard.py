@@ -1917,7 +1917,14 @@ function reportCard(r) {
 
 function evidenceCard(r) {
   const card = el('div', { class: 'card' });
-  card.appendChild(el('div', { class: 'section-head' }, [el('h2', { class: 'section-title' }, 'Evidence Explorer'), el('span', { class: 'faint', style: 'font-size:0.78rem;' }, `${r.evidence.length} items`)]));
+  const rel = r.relevance;
+  const countText = rel && typeof rel.dropped === 'number'
+    ? `${r.evidence.length} items · ${rel.dropped} dropped as not relevant (${rel.relevance_method})`
+    : `${r.evidence.length} items`;
+  card.appendChild(el('div', { class: 'section-head' }, [el('h2', { class: 'section-title' }, 'Evidence Explorer'), el('span', { class: 'faint', style: 'font-size:0.78rem;' }, countText)]));
+  if (!r.evidence.length) {
+    card.appendChild(el('p', { class: 'muted', style: 'font-size:0.85rem;' }, 'No relevant evidence found for this question.'));
+  }
 
   const sourceTypes = [...new Set(r.evidence.map(e => e.source))];
   let activeFilter = 'All';

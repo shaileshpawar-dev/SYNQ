@@ -12,14 +12,20 @@ from app.core.models import (
 
 def build_report(run_id: str, query: str, verification_loops: int, fused: FusedKnowledge,
                   reasoning: ReasoningOutput, verification: VerificationResult,
-                  reflection: ReflectionResult, reasoning_strategy: str = "direct") -> str:
+                  reflection: ReflectionResult, reasoning_strategy: str = "direct",
+                  relevance_stats: dict | None = None) -> str:
     lines: list[str] = []
     lines.append(f"# Research Report: {query}\n")
     lines.append(f"*Run ID: {run_id} · Verification loops: {verification_loops} · "
                  f"Confidence: {reflection.final_confidence} · Reasoning model: {reasoning.model_used} · "
                  f"Reasoning strategy: {reasoning_strategy}*\n")
 
+    evidence_total = sum(len(v) for v in fused.clusters.values())
     lines.append("## Executive Summary\n")
+    if evidence_total == 0:
+        # #7: never fall back to unrelated items — say plainly there's nothing.
+        lines.append("**No relevant evidence found.** None of the retrieved items were relevant enough "
+                     "to this question to use, so no findings or recommendation are given.\n")
     if reasoning.recommendation:
         lines.append(f"**Recommendation:** {reasoning.recommendation}\n")
     lines.append(
@@ -52,6 +58,14 @@ def build_report(run_id: str, query: str, verification_loops: int, fused: FusedK
         for c in fused.contradictions:
             lines.append(f"- {c}")
         lines.append("")
+
+    if relevance_stats:
+        lines.append(
+            f"*Relevance filter ({relevance_stats.get('relevance_method')}, min score "
+            f"{relevance_stats.get('min_score')}): kept {relevance_stats.get('kept')} of "
+            f"{relevance_stats.get('considered')} retrieved items, dropped {relevance_stats.get('dropped')} "
+            "as not relevant to the question.*\n"
+        )
 
     lines.append("## Evidence Detail\n")
     for cluster, evs in fused.clusters.items():

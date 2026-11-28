@@ -42,6 +42,7 @@ from app.core import (
     planner,
     reasoning,
     reflection,
+    relevance,
     report,
     retry_query,
     tree_of_thoughts,
@@ -162,8 +163,17 @@ node_run_agents = timed_node("run_agents")(node_run_agents)
 
 
 def node_fuse(state: PipelineState) -> dict:
-    fused = fusion.fuse(state.query, state.agent_results)
-    return {"fused_knowledge": fused}
+    # #7: drop evidence that isn't relevant to the user's question before it
+    # can be clustered, corroborated or cited. Scored against the original
+    # query (not a retry's augmented one) so retries can't widen the topic.
+    llm = get_llm()
+    before = _call_log_len(llm)
+    relevant, stats = relevance.filter_agent_results(state.query, state.agent_results, llm=llm)
+    fused = fusion.fuse(state.query, relevant)
+    # The batched relevance check is a real LLM call: account for it.
+    llm_calls = _calls_in_range(llm, before, _call_log_len(llm), "relevance")
+    return {"fused_knowledge": fused, "relevance_stats": stats,
+            "llm_calls": state.llm_calls + llm_calls}
 node_fuse = timed_node("fuse")(node_fuse)
 
 
@@ -302,7 +312,7 @@ def node_report(state: PipelineState) -> dict:
     md = report.build_report(
         state.run_id, state.query, state.verification_loops,
         state.fused_knowledge, state.reasoning, state.verification, state.reflection,
-        state.reasoning_strategy,
+        state.reasoning_strategy, relevance_stats=state.relevance_stats,
     )
     total_latency_ms = sum(state.node_timings_ms.values())
     eval_scores, eval_breakdown = evaluation.evaluate(

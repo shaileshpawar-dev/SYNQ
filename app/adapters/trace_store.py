@@ -36,6 +36,7 @@ class TraceStore:
         ("tool_calls", "ALTER TABLE traces ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]'"),
         ("tool_call_count", "ALTER TABLE traces ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0"),
         ("reasoning_strategy", "ALTER TABLE traces ADD COLUMN reasoning_strategy TEXT"),
+        ("relevance", "ALTER TABLE traces ADD COLUMN relevance TEXT"),
     ]
 
     def _connect(self) -> sqlite3.Connection:
@@ -62,7 +63,8 @@ class TraceStore:
                     citation_accuracy REAL,
                     confidence REAL,
                     cost_usd REAL,
-                    total_latency_ms INTEGER
+                    total_latency_ms INTEGER,
+                    relevance TEXT
                 )
                 """
             )
@@ -99,8 +101,8 @@ class TraceStore:
                 "(run_id, query, started_at, finished_at, node_timings_ms, agent_calls, "
                 "tool_calls, tool_call_count, "
                 "verification_loops, reasoning_model_used, reasoning_strategy, faithfulness, hallucination_rate, "
-                "citation_accuracy, confidence, cost_usd, total_latency_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "citation_accuracy, confidence, cost_usd, total_latency_ms, relevance) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     state.run_id, state.query, state.started_at, state.finished_at,
                     json.dumps(state.node_timings_ms), json.dumps(agent_calls),
@@ -114,6 +116,7 @@ class TraceStore:
                     state.reflection.final_confidence if state.reflection else None,
                     eval_scores.cost_usd if eval_scores else None,
                     eval_scores.latency_ms if eval_scores else None,
+                    json.dumps(state.relevance_stats) if state.relevance_stats is not None else None,
                 ),
             )
             conn.commit()
@@ -128,6 +131,7 @@ class TraceStore:
             d["node_timings_ms"] = json.loads(d["node_timings_ms"])
             d["agent_calls"] = json.loads(d["agent_calls"])
             d["tool_calls"] = json.loads(d["tool_calls"])
+            d["relevance"] = json.loads(d["relevance"]) if d.get("relevance") else None
             return d
 
     def delete(self, run_id: str) -> None:
