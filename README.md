@@ -25,7 +25,7 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [432 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [443 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
 
 ## Quickstart (Docker Compose, verified)
 
@@ -78,7 +78,7 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests -q -rs` — **432 passed, 0 skipped** on Python
+Run tests: `pytest tests -q -rs` — **443 passed, 0 skipped** on Python
 3.12 (CI's version; on Python 3.13 the embedded-Postgres tests skip
 because `pgserver` has no wheel there — see ["Dev environment
 notes"](#dev-environment-notes)). The suite is hermetic:
@@ -597,7 +597,7 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests -q -rs` (Python 3.12) — **432 passed, 0 skipped**, with
+- `pytest tests -q -rs` (Python 3.12) — **443 passed, 0 skipped**, with
   no network access and no provider keys.
 - `ruff check app tests` — clean.
 - `terraform fmt` / `init` / `validate` / `plan` / `apply` — all run
@@ -885,6 +885,29 @@ default. `PRICING_PER_MILLION` in `app/core/evaluation.py` is a best-
 effort snapshot, not a live price feed — check each provider's current
 pricing page before relying on it for real budgeting.
 
+## Known limitations after Phase 2
+
+- **Relevance filtering is lexical without a model.** Evidence is kept only
+  if it shares terms with the question (`app/core/relevance.py`, threshold
+  `RELEVANCE_MIN_SCORE=0.15`). That stops unrelated questions from being
+  "answered" by the built-in corpus, but paraphrased on-topic questions can
+  lose everything: on the seed corpus, "How do agents remember things across
+  sessions?" and "What is RAG?" kept 0 of 8 items, while "long-term memory"
+  kept 7 of 12. The report then says "No relevant evidence found" rather
+  than guessing. A real LLM adds a batched relevance check on top.
+- **Stale-job recovery has a 30-minute window.** At startup, queued/running
+  jobs older than `STALE_JOB_MINUTES` (30) are marked failed. A job that
+  was interrupted less than 30 minutes before a restart stays `running`
+  until a later restart.
+- **Unnamed API keys share one identity.** An entry in `SYNQ_API_KEYS`
+  without a `name:` maps to `anonymous`, so every unnamed key sees the
+  other unnamed keys' runs. Use named keys for real users. The name
+  `admin` is reserved and rejected for user keys.
+- **Judge prompts include retrieved text.** The LLM relevance and
+  entailment checks pass evidence text (including web/arXiv/GitHub
+  content) into the prompt, so hostile content could try to steer a
+  verdict. Entailment judges each claim against the whole evidence pool.
+
 ## Why some things are stubs, not fakes
 
 Every fallback path is labeled in the actual output, not hidden:
@@ -946,7 +969,7 @@ app/
   tools/      # Tool registry: calculator, sql_execute, vector_search (python_execute exists but is unregistered — see Security),
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
-tests/        # pytest suite — 432 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
+tests/        # pytest suite — 443 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
               # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
               # real AWS account (see "AWS deployment"), not just validated
