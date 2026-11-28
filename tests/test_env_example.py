@@ -38,6 +38,21 @@ def test_example_ships_no_api_key_values(example):
     assert example["SYNQ_AUTH_DISABLED"] == "0"
 
 
+def test_docker_compose_forwards_auth_and_limit_variables():
+    """Compose only passes listed variables into the container; without
+    these the stack's write routes would fail closed with 503."""
+    yaml = pytest.importorskip("yaml", reason="PyYAML is a dev-only test dependency")
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "docker-compose.yml")
+    with open(path, encoding="utf-8") as f:
+        env_list = yaml.safe_load(f)["services"]["app"]["environment"]
+    env = dict(entry.split("=", 1) for entry in env_list)
+    assert env["SYNQ_API_KEYS"] == "${SYNQ_API_KEYS:-}"
+    assert env["SYNQ_ADMIN_API_KEY"] == "${SYNQ_ADMIN_API_KEY:-}"
+    assert env["SYNQ_AUTH_DISABLED"] == "${SYNQ_AUTH_DISABLED:-0}"
+    assert env["SYNQ_RATE_LIMIT"] == "${SYNQ_RATE_LIMIT:-5/600}"
+    assert env["MAX_CONCURRENT_JOBS"] == "${MAX_CONCURRENT_JOBS:-3}"
+
+
 def test_rate_limit_example_matches_app_default(example):
     from app.api.security import DEFAULT_MAX_CONCURRENT_JOBS, DEFAULT_RATE_LIMIT
     count, window = example["SYNQ_RATE_LIMIT"].split("/")
