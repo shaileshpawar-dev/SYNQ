@@ -154,18 +154,8 @@ def _build_result(state: PipelineState) -> dict:
                 for t in state.plan.subtasks
             ],
         }
-    active_llm = get_llm()
-    model_used = state.reasoning.model_used if state.reasoning else ""
     provider_error = state.reasoning.provider_error if state.reasoning else None
-
-    if active_llm.name == "stub:deterministic":
-        llm_inference_succeeded = True
-    else:
-        llm_inference_succeeded = (
-            provider_error is None
-            and "failed" not in model_used
-            and not model_used.startswith("template:deterministic")
-        )
+    llm_inference_succeeded = _llm_inference_succeeded(state)
 
     grounding_verified = state.verification.all_claims_supported if state.verification else False
     faithfulness = state.eval_scores.faithfulness if state.eval_scores else None
@@ -214,6 +204,26 @@ def _build_result(state: PipelineState) -> dict:
         "semantic_memories_consolidated": state.semantic_memories_consolidated,
         "quality_gate": quality_gate,
     }
+
+
+_DETERMINISTIC_MODEL_PREFIXES = ("stub:deterministic", "template:deterministic")
+
+
+def _llm_inference_succeeded(state: PipelineState) -> bool:
+    """Whether this run's reasoning really came from an LLM — derived from
+    what the run itself recorded, never from a fresh get_llm() call (which
+    reflects current config, not the run). The deterministic stub/template
+    fallback is honest but is not inference, so it never counts (N3)."""
+    if state.reasoning is None:
+        return False
+    model_used = state.reasoning.model_used or ""
+    if not model_used or model_used.startswith(_DETERMINISTIC_MODEL_PREFIXES) or "failed" in model_used:
+        return False
+    if state.reasoning.provider_error:
+        return False
+    if state.llm_calls and all(c.model.startswith(_DETERMINISTIC_MODEL_PREFIXES) for c in state.llm_calls):
+        return False
+    return True
 
 
 def _execute_research_job(run_id: str, query: str, user_id: str) -> None:
