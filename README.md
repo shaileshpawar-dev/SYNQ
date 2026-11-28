@@ -25,7 +25,7 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [334 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [342 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
 
 ## Quickstart (Docker Compose, verified)
 
@@ -78,7 +78,7 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests -q -rs` — **334 passed, 0 skipped** on Python
+Run tests: `pytest tests -q -rs` — **342 passed, 0 skipped** on Python
 3.12 (CI's version; on Python 3.13 the embedded-Postgres tests skip
 because `pgserver` has no wheel there — see ["Dev environment
 notes"](#dev-environment-notes)). The suite is hermetic:
@@ -497,6 +497,12 @@ page.
   `Retry-After`. Over `MAX_CONCURRENT_JOBS`: `429`. Both are enforced in
   memory per app process, so with several ECS tasks each task has its own
   window.
+  Trusting the rightmost entry is correct only behind the ALB (the ECS
+  security group admits traffic from the ALB only). If the app is reached
+  directly (e.g. Compose on port 8000), a client can set that header and
+  dodge the limit; if a CDN is ever put in front of the ALB, every client
+  would share one bucket. Queued/running rows older than 30 minutes don't
+  count toward the cap, so runs stranded by a crash can't lock it.
 - `/runs` and `/stats` accept `limit` between 1 and 100 (`422` otherwise).
 - In AWS, the keys come from Secrets Manager (`airw/synq-api-keys`,
   `airw/synq-admin-api-key`), set from the sensitive Terraform variables
@@ -585,7 +591,7 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests -q -rs` (Python 3.12) — **334 passed, 0 skipped**, with
+- `pytest tests -q -rs` (Python 3.12) — **342 passed, 0 skipped**, with
   no network access and no provider keys.
 - `ruff check app tests` — clean.
 - `terraform fmt` / `init` / `validate` / `plan` / `apply` — all run
@@ -902,7 +908,7 @@ app/
   tools/      # Tool registry: calculator, sql_execute, vector_search (python_execute exists but is unregistered — see Security),
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
-tests/        # pytest suite — 334 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
+tests/        # pytest suite — 342 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
               # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
               # real AWS account (see "AWS deployment"), not just validated
