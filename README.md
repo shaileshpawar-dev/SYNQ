@@ -25,7 +25,7 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [328 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [334 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
 
 ## Quickstart (Docker Compose, verified)
 
@@ -78,7 +78,7 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests -q -rs` — **328 passed, 0 skipped** on Python
+Run tests: `pytest tests -q -rs` — **334 passed, 0 skipped** on Python
 3.12 (CI's version; on Python 3.13 the embedded-Postgres tests skip
 because `pgserver` has no wheel there — see ["Dev environment
 notes"](#dev-environment-notes)). The suite is hermetic:
@@ -231,9 +231,9 @@ flowchart TD
 ```
 
 Every agent above calls a typed `Tool` through `ToolRegistry.execute()`
-(no agent embeds HTTP/search/exec logic directly); `calculator`,
-`python_execute`, and `sql_execute` are also registered and callable
-the same way. Every node's timing is captured
+(no agent embeds HTTP/search/exec logic directly); `calculator` and
+`sql_execute` are also registered and callable the same way
+(`python_execute` is not registered — see [Security](#security)). Every node's timing is captured
 (`node_timings_ms`), every LLM call is logged
 (`PipelineState.llm_calls`, cumulative — see ["Cumulative LLM usage
 accounting"](#performance-optimization)), and every tool call is traced
@@ -294,7 +294,7 @@ and-unit-tested-only.
 | Cumulative LLM usage accounting (`llm_calls`, cost/tokens across every call in a run) | ✅ Real, tested — previously only the *last* LLM call's usage was tracked; fixed and regression-tested |
 | Observability (per-node timings, agent/tool call outcomes, reasoning strategy, context-selection stats, persisted trace, dashboard) | ✅ Real, tested |
 | Tool registry (10 tools) | ✅ Real, tested — `app/tools/`. Every call is traced regardless of outcome, with secrets redacted |
-| `python_execute` sandbox | ✅ Real — subprocess-isolated, AST import-allowlist, dunder-access rejection, killable timeout; re-verified against 16 known restricted-exec escape patterns |
+| `python_execute` sandbox | ⚠️ Unregistered — subprocess-isolated with language-level checks only, which were shown to be escapable (review #21); known escapes now blocked, but not used by any run until an OS-level sandbox exists |
 | `sql_execute` | ✅ Real — read-only by default with explicit trusted-write opt-in, real query timeout |
 | ArxivAgent (live arXiv search) | ✅ Live-verified — real papers returned for a live query |
 | GitHubAgent (live GitHub search) | ⚠️ Live calls work, but unauthenticated `api.github.com` has a low rate limit — degrades gracefully to "no results" rather than failing the run |
@@ -511,17 +511,18 @@ page.
   open. Fixed with a consistent `esc()` helper used on every piece of
   user- or externally-sourced text rendered into the DOM, with a
   regression test.
-- **Sandbox escape, fixed**: `python_execute` runs in a separate
-  subprocess with an AST-based import allowlist and a real killable
-  timeout. The original check blocked only `__` attributes and
-  pre-imported every allowed module, so `collections._sys.modules['os']`
-  reached `os` and could run shell commands. It now rejects every
-  `_`-prefixed attribute and `.format`/`.format_map` (format strings can
-  walk attributes), and modules must be imported explicitly, with
-  regression tests for each escape (`tests/test_sandbox_escape.py`). It
-  is still **not an OS-level sandbox** and must not be exposed to
-  untrusted input (POSIX resource limits don't apply on Windows, where
-  the timeout is the enforced boundary). `sql_execute` defaults to read-only (`SELECT`/`WITH`) with
+- **Sandbox escape: tool unregistered.** `python_execute` runs code in a
+  separate subprocess with AST-based checks and a real killable timeout,
+  but those checks are language-level only, and they were escapable:
+  `collections._sys.modules['os']` reached `os` and could run shell
+  commands. Blocking `_`-prefixed attributes was not enough — a review
+  then found `statistics.sys`, `re.enum.sys` and a generator
+  `gi_frame.f_back.f_globals` walk. Those known escapes are now rejected
+  (regression tests in `tests/test_sandbox_escape.py`), and the child
+  runs with an empty environment so it can't read API keys. Because
+  language-level Python sandboxes can't be shown to be safe, the tool is
+  **no longer registered** in any pipeline run (no agent used it). Re-enable
+  it only behind a real OS-level sandbox. `sql_execute` defaults to read-only (`SELECT`/`WITH`) with
   an explicit `allow_write=True` opt-in, and enforces a query timeout.
 - **Untrusted external content**: GitHub repo descriptions are
   attacker-influenceable, unbounded-length external text — a real
@@ -584,7 +585,7 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests -q -rs` (Python 3.12) — **328 passed, 0 skipped**, with
+- `pytest tests -q -rs` (Python 3.12) — **334 passed, 0 skipped**, with
   no network access and no provider keys.
 - `ruff check app tests` — clean.
 - `terraform fmt` / `init` / `validate` / `plan` / `apply` — all run
@@ -712,8 +713,9 @@ comparison table for anything else. This pass:
 
 `app/tools/` provides a typed `Tool` ABC (pydantic `Input`/`Output`
 models, real JSON schemas) and a `ToolRegistry` that owns registration,
-lookup, timeout-enforced execution, and call tracing. Ten tools are
-registered: `calculator`, `python_execute`, `sql_execute`,
+lookup, timeout-enforced execution, and call tracing. Nine tools are
+registered (`python_execute` was unregistered in the Phase 1 security
+fixes): `calculator`, `sql_execute`,
 `vector_search`, `documentation_search`, `graph_search`,
 `memory_search`, `github_search`, `arxiv_search`, `web_search`. Agents
 only shape a tool's structured output into `Evidence` — retrieval/HTTP/
@@ -789,9 +791,9 @@ did; `JobStore` and `PostgresMemoryStore`'s semantic-memory methods had
 no direct test coverage. All closed with new tests
 (`tests/test_security.py`, `tests/test_job_store.py`, and additions to
 `tests/test_tools.py`/`test_phase3.py`/`test_phase4.py`). The
-`python_execute` sandbox was re-verified against 16 known restricted-
-exec escape patterns beyond the 2 the original tests covered — all
-correctly rejected.
+`python_execute` sandbox was checked against 16 known restricted-exec
+escape patterns at the time; a later review (#21) found escapes those
+did not cover, so the tool is now unregistered (see [Security](#security)).
 
 **One finding intentionally left as documentation, not code**: on a
 verification retry, `node_timings_ms` overwrites (doesn't accumulate) a
@@ -897,10 +899,10 @@ app/
   agents/     # specialist agents (research, knowledge, github, math, graphrag, arxiv, websearch)
   adapters/   # pluggable LLM (Claude/Bedrock/Gemini/stub) / vector store (FAISS/pgvector) /
               # graph store (NetworkX/Neo4j) / memory store (SQLite/Postgres) / trace store / job store
-  tools/      # Tool registry: calculator, python_execute, sql_execute, vector_search,
+  tools/      # Tool registry: calculator, sql_execute, vector_search (python_execute exists but is unregistered — see Security),
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
-tests/        # pytest suite — 328 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
+tests/        # pytest suite — 334 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
               # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
               # real AWS account (see "AWS deployment"), not just validated
