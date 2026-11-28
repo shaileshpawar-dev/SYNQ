@@ -20,7 +20,9 @@ completed yet — they don't fabricate partial results.
 
 from __future__ import annotations
 
+import os
 import uuid
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
@@ -36,7 +38,27 @@ from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
 from app.core.graph import run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
 
-load_dotenv()
+
+def _is_test_environment() -> bool:
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("SYNQ_ENV") == "test"
+
+
+def load_env_for_serving() -> bool:
+    """Loads a local `.env` into the process environment, but only when the
+    app is actually being served — never at import time and never under
+    tests, so importing this module can't pull real provider keys into a
+    test process. Returns whether `.env` loading was attempted."""
+    if _is_test_environment():
+        return False
+    load_dotenv()
+    return True
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    load_env_for_serving()
+    yield
+
 
 app = FastAPI(
     title="SYNQ",
@@ -45,6 +67,7 @@ app = FastAPI(
                  "reflection: intent -> plan -> parallel agents -> fusion -> reasoning -> "
                  "verification -> reflection -> memory -> report.",
     version="0.4.0",
+    lifespan=_lifespan,
 )
 
 

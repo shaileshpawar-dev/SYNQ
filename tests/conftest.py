@@ -1,8 +1,97 @@
-"""Shared test helpers — SYNQ Phase 2."""
+"""Shared test helpers — SYNQ Phase 2.
+
+Also makes the whole suite hermetic (Phase 1, finding N2): no real
+provider credentials, no LLM backend that could reach a paid API, and no
+outbound network connections. Tests that deliberately exercise a provider
+adapter still work — they set fake keys with monkeypatch and mock the
+client, which never opens a socket.
+"""
 
 from __future__ import annotations
 
+import os
+import socket
 import time
+
+import pytest
+
+# Credentials and selectors that could make a test reach a real, paid
+# provider. Cleared before any test module is imported (pytest_configure)
+# and again around the session (the autouse fixture below).
+_PROVIDER_ENV_VARS = (
+    "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+    "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "GITHUB_TOKEN",
+)
+# Not a real backend name: app.adapters.llm.get_llm() falls through to
+# StubLLM for any unknown value when ANTHROPIC_API_KEY is unset.
+HERMETIC_LLM_BACKEND = "hermetic-test-stub"
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", ""}
+
+
+def _make_hermetic() -> None:
+    for name in _PROVIDER_ENV_VARS:
+        os.environ.pop(name, None)
+    os.environ["LLM_BACKEND"] = HERMETIC_LLM_BACKEND
+    os.environ["SYNQ_ENV"] = "test"
+
+
+def pytest_configure(config) -> None:
+    _make_hermetic()
+
+
+class NetworkBlockedError(RuntimeError):
+    """Raised when a test tries to open a non-local network connection."""
+
+
+def _host_of(address) -> str:
+    if isinstance(address, tuple) and address:
+        return str(address[0])
+    return ""  # AF_UNIX path (pgserver) or similar — local by definition
+
+
+@pytest.fixture(autouse=True, scope="session")
+def hermetic_environment():
+    """Clears provider credentials, pins LLM_BACKEND to the stub, and
+    blocks every non-loopback socket connection and DNS lookup for the
+    whole session."""
+    saved = {name: os.environ.get(name) for name in (*_PROVIDER_ENV_VARS, "LLM_BACKEND", "SYNQ_ENV")}
+    _make_hermetic()
+
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+    real_getaddrinfo = socket.getaddrinfo
+
+    def guarded_connect(sock, address):
+        if _host_of(address) not in _LOCAL_HOSTS:
+            raise NetworkBlockedError(f"test tried to connect to {address!r}; the suite is hermetic")
+        return real_connect(sock, address)
+
+    def guarded_connect_ex(sock, address):
+        if _host_of(address) not in _LOCAL_HOSTS:
+            raise NetworkBlockedError(f"test tried to connect to {address!r}; the suite is hermetic")
+        return real_connect_ex(sock, address)
+
+    def guarded_getaddrinfo(host, *args, **kwargs):
+        if host is not None and str(host) not in _LOCAL_HOSTS:
+            raise NetworkBlockedError(f"test tried to resolve {host!r}; the suite is hermetic")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    socket.socket.connect = guarded_connect
+    socket.socket.connect_ex = guarded_connect_ex
+    socket.getaddrinfo = guarded_getaddrinfo
+    try:
+        yield
+    finally:
+        socket.socket.connect = real_connect
+        socket.socket.connect_ex = real_connect_ex
+        socket.getaddrinfo = real_getaddrinfo
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def wait_for_completion(client, run_id: str, timeout: float = 20.0) -> dict:
