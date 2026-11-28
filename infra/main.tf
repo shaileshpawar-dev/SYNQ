@@ -120,6 +120,24 @@ resource "aws_secretsmanager_secret_version" "gemini_api_key" {
   secret_string = var.gemini_api_key
 }
 
+# POSTGRES_DSN for the Postgres job/trace/memory/vector stores (review item
+# #6), built from the RDS endpoint + master password and kept in Secrets
+# Manager instead of a plain task-definition env var. var.postgres_dsn, if
+# set, overrides it (e.g. an external database). Only USED when a *_backend
+# variable below is set to postgres/pgvector; defaults stay sqlite/faiss.
+# NOTE: with the placeholder rds_master_password used for scoped deploys,
+# this secret holds a DSN with the wrong password — set the real password
+# before switching any backend to postgres.
+resource "aws_secretsmanager_secret" "postgres_dsn" {
+  name = "airw/postgres-dsn"
+}
+
+resource "aws_secretsmanager_secret_version" "postgres_dsn" {
+  secret_id = aws_secretsmanager_secret.postgres_dsn.id
+  secret_string = (var.postgres_dsn != "" ? var.postgres_dsn :
+  "postgresql://${aws_db_instance.airw_postgres.username}:${urlencode(var.rds_master_password)}@${aws_db_instance.airw_postgres.endpoint}/${aws_db_instance.airw_postgres.db_name}?sslmode=require")
+}
+
 locals {
   base_task_secrets = [
     {
@@ -134,6 +152,10 @@ locals {
       name      = "SYNQ_ADMIN_API_KEY"
       valueFrom = aws_secretsmanager_secret.synq_admin_api_key.arn
     },
+    {
+      name      = "POSTGRES_DSN"
+      valueFrom = aws_secretsmanager_secret.postgres_dsn.arn
+    },
   ]
   gemini_task_secrets = [
     for s in aws_secretsmanager_secret.gemini_api_key : { name = "GEMINI_API_KEY", valueFrom = s.arn }
@@ -144,6 +166,7 @@ locals {
       aws_secretsmanager_secret.anthropic_api_key.arn,
       aws_secretsmanager_secret.synq_api_keys.arn,
       aws_secretsmanager_secret.synq_admin_api_key.arn,
+      aws_secretsmanager_secret.postgres_dsn.arn,
     ],
     aws_secretsmanager_secret.gemini_api_key[*].arn,
   )
@@ -256,10 +279,11 @@ resource "aws_ecs_task_definition" "airw_api" {
       environment = [
         { name = "VECTOR_STORE_BACKEND", value = var.vector_store_backend },
         { name = "MEMORY_STORE_BACKEND", value = var.memory_store_backend },
+        { name = "JOB_STORE_BACKEND", value = var.job_store_backend },
+        { name = "TRACE_STORE_BACKEND", value = var.trace_store_backend },
         { name = "GRAPH_STORE_BACKEND", value = var.graph_store_backend },
         { name = "LLM_BACKEND", value = var.llm_backend },
         { name = "GEMINI_MODEL", value = var.gemini_model },
-        { name = "POSTGRES_DSN", value = var.postgres_dsn },
       ]
 
       secrets = local.task_secrets
@@ -311,8 +335,28 @@ variable "llm_backend" {
   }
 }
 
+variable "job_store_backend" {
+  description = "sqlite (default, ephemeral on Fargate) | postgres (RDS via POSTGRES_DSN; runs survive redeploys)"
+  default     = "sqlite"
+
+  validation {
+    condition     = contains(["sqlite", "postgres"], var.job_store_backend)
+    error_message = "job_store_backend must be sqlite or postgres."
+  }
+}
+
+variable "trace_store_backend" {
+  description = "sqlite (default) | postgres (RDS via POSTGRES_DSN)"
+  default     = "sqlite"
+
+  validation {
+    condition     = contains(["sqlite", "postgres"], var.trace_store_backend)
+    error_message = "trace_store_backend must be sqlite or postgres."
+  }
+}
+
 variable "postgres_dsn" {
-  description = "Only used when vector_store_backend/memory_store_backend = pgvector/postgres"
+  description = "Optional override for the generated airw/postgres-dsn secret (by default built from the RDS instance)"
   default     = ""
   sensitive   = true
 }
@@ -498,17 +542,22 @@ resource "aws_db_subnet_group" "airw" {
 }
 
 resource "aws_db_instance" "airw_postgres" {
-  identifier                = "airw-postgres"
-  engine                    = "postgres"
-  engine_version            = "16.15"
-  instance_class            = "db.t4g.micro"
-  allocated_storage         = 20
-  db_name                   = "airw"
-  username                  = "airw"
-  password                  = var.rds_master_password
-  db_subnet_group_name      = aws_db_subnet_group.airw.name
-  vpc_security_group_ids    = [aws_security_group.db.id]
-  publicly_accessible       = false
+  identifier             = "airw-postgres"
+  engine                 = "postgres"
+  engine_version         = "16.15"
+  instance_class         = "db.t4g.micro"
+  allocated_storage      = 20
+  db_name                = "airw"
+  username               = "airw"
+  password               = var.rds_master_password
+  db_subnet_group_name   = aws_db_subnet_group.airw.name
+  vpc_security_group_ids = [aws_security_group.db.id]
+  publicly_accessible    = false
+  # Review item #29. WARNING: enabling encryption on an existing instance
+  # FORCES A REPLACEMENT (destroy + create) of airw-postgres. That is
+  # acceptable only while it holds no real data — which is the case today
+  # (every store still defaults to sqlite). A final snapshot is taken first.
+  storage_encrypted         = true
   skip_final_snapshot       = false
   final_snapshot_identifier = "airw-postgres-final"
 }

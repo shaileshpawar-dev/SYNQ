@@ -917,6 +917,22 @@ For a real standalone Postgres (the `postgres` service in
 `VECTOR_STORE_BACKEND=pgvector`, `MEMORY_STORE_BACKEND=postgres` and run
 the app normally — same adapter code path the tests exercise.
 
+**Durable run history (#6).** Jobs and traces default to SQLite files,
+which are lost whenever a Fargate task is replaced. Set
+`JOB_STORE_BACKEND=postgres` and `TRACE_STORE_BACKEND=postgres` (with
+`POSTGRES_DSN`) to keep them in Postgres; the schema is created on first
+use (`app/adapters/pg_stores.py`). On ECS, set the Terraform variables
+`job_store_backend`, `trace_store_backend` (and `memory_store_backend`)
+to `postgres`. `POSTGRES_DSN` is injected from the `airw/postgres-dsn`
+Secrets Manager secret, which Terraform builds from the RDS endpoint
+and `rds_master_password`. Existing SQLite history is not migrated (it is
+ephemeral in production anyway). `storage_encrypted = true` is set on
+the RDS instance — applying it **replaces** the instance, which is only
+acceptable while it holds no real data.
+
+CI sets `SYNQ_REQUIRE_PGSERVER=1`, so if `pgserver` fails to install the
+run fails instead of silently skipping the Postgres tests.
+
 ## Project layout
 
 ```

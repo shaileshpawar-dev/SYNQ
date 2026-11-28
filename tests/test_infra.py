@@ -123,3 +123,32 @@ def test_gemini_model_and_backend_are_variables(tf_text):
     assert '{ name = "GEMINI_MODEL", value = var.gemini_model }' in task
     assert '{ name = "LLM_BACKEND", value = var.llm_backend }' in task
     assert re.search(r'default\s*=\s*"anthropic"', _block(tf_text, 'variable "llm_backend"'))
+
+
+# --- #6: Postgres DSN secret and store backends; #29: RDS encryption --------------
+
+def test_postgres_dsn_is_a_secret_built_from_rds(tf_text):
+    version = _block(tf_text, 'resource "aws_secretsmanager_secret_version" "postgres_dsn"')
+    assert "aws_db_instance.airw_postgres.endpoint" in version
+    assert "urlencode(var.rds_master_password)" in version
+    assert "sslmode=require" in version
+    start = tf_text.index("base_task_secrets = [")
+    base = tf_text[start:tf_text.index("gemini_task_secrets", start)]
+    assert re.search(r'name\s*=\s*"POSTGRES_DSN"\s*\n\s*valueFrom\s*=\s*aws_secretsmanager_secret\.postgres_dsn\.arn',
+                     base)
+    task = _block(tf_text, 'resource "aws_ecs_task_definition" "airw_api"')
+    assert 'name = "POSTGRES_DSN", value' not in task  # no longer a plaintext env var
+
+
+@pytest.mark.parametrize("var, env", [("job_store_backend", "JOB_STORE_BACKEND"),
+                                      ("trace_store_backend", "TRACE_STORE_BACKEND")])
+def test_store_backends_are_variables_defaulting_to_sqlite(tf_text, var, env):
+    assert re.search(r'default\s*=\s*"sqlite"', _block(tf_text, f'variable "{var}"'))
+    task = _block(tf_text, 'resource "aws_ecs_task_definition" "airw_api"')
+    assert f'{{ name = "{env}", value = var.{var} }}' in task
+
+
+def test_rds_storage_is_encrypted_with_replacement_warning(tf_text):
+    rds = _block(tf_text, 'resource "aws_db_instance" "airw_postgres"')
+    assert re.search(r"storage_encrypted\s*=\s*true", rds)
+    assert "FORCES A REPLACEMENT" in rds
