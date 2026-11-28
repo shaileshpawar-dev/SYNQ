@@ -195,6 +195,7 @@ def _build_result(state: PipelineState) -> dict:
         "tool_call_count": len(state.tool_calls),
         "plan": plan,
         "agent_calls": agent_calls,
+        "agent_attempts": state.agent_attempts,  # per-attempt query + agent stats (#22)
         "tool_calls": tool_calls,
         "evidence": evidence,
         "agreements": fused.agreements if fused else [],

@@ -43,6 +43,7 @@ from app.core import (
     reasoning,
     reflection,
     report,
+    retry_query,
     tree_of_thoughts,
     verification,
 )
@@ -110,6 +111,14 @@ def node_plan(state: PipelineState) -> dict:
 node_plan = timed_node("plan")(node_plan)
 
 
+def _next_search_query(state: PipelineState) -> str:
+    """First attempt: the user's query. A retry: the query augmented with
+    key terms from the claims verification could not support (#22)."""
+    if not state.agent_attempts or state.verification is None:
+        return state.query
+    return retry_query.augment_query(state.query, state.verification.unsupported_claims)
+
+
 def node_run_agents(state: PipelineState) -> dict:
     store = get_vector_store()
     graph_store = get_graph_store()
@@ -128,14 +137,26 @@ def node_run_agents(state: PipelineState) -> dict:
         "websearch_agent": WebSearchAgent(),
     }
     gather_tasks = [t for t in state.plan.subtasks if t.assigned_agent in agents]
+    search_query = _next_search_query(state)
 
     async def _run_all():
         return await asyncio.gather(*[
-            agents[t.assigned_agent].run(t, state.query, registry, state.run_id) for t in gather_tasks
+            agents[t.assigned_agent].run(t, search_query, registry, state.run_id) for t in gather_tasks
         ])
 
     results: list[AgentResult] = asyncio.run(_run_all())
-    return {"agent_results": state.agent_results + results,
+    attempt = {
+        "attempt": len(state.agent_attempts) + 1,
+        "query": search_query,
+        "agents": [{"agent": r.agent_name, "success": r.success, "evidence_count": len(r.evidence)}
+                   for r in results],
+        "evidence_count": sum(len(r.evidence) for r in results if r.success),
+    }
+    # A retry REPLACES agent_results (#22): appending re-added identical
+    # evidence on every loop. Tool calls still accumulate for the trace.
+    return {"agent_results": results,
+            "agent_attempts": state.agent_attempts + [attempt],
+            "agent_query": search_query,
             "tool_calls": state.tool_calls + registry.call_log}
 node_run_agents = timed_node("run_agents")(node_run_agents)
 
@@ -225,6 +246,11 @@ def route_after_verify(state: PipelineState) -> str:
         return "reflect"
     if state.verification_loops >= MAX_VERIFICATION_LOOPS:
         return "reflect"  # give up gracefully, reflection will flag the gap
+    # A retry must change something (#22): if the augmented query is the
+    # same as the one the last attempt used, re-running deterministic
+    # agents can only reproduce the same evidence.
+    if retry_query.augment_query(state.query, state.verification.unsupported_claims) == state.agent_query:
+        return "reflect"
     return "retry"
 
 

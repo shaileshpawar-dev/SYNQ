@@ -206,7 +206,11 @@ class PipelineState(BaseModel):
 
     intent: Intent | None = None
     plan: ResearchPlan | None = None
-    agent_results: list[AgentResult] = Field(default_factory=list)
+    agent_results: list[AgentResult] = Field(default_factory=list)  # latest attempt only (#22)
+    # One entry per agent attempt (first run + each verification retry):
+    # {"attempt", "query", "agents": [{agent, success, evidence_count}], "evidence_count"}.
+    agent_attempts: list[dict] = Field(default_factory=list)
+    agent_query: str = ""  # the search query the latest attempt actually used
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     retrieved_memories: list[SemanticMemory] = Field(default_factory=list)
     semantic_memories_consolidated: int = 0

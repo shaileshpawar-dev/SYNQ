@@ -145,11 +145,17 @@ def test_cross_run_semantic_memory_retrieval_through_real_pipeline():
     assert run1.semantic_memories_consolidated > 0
     assert run1.retrieved_memories == []  # nothing to recall on the very first run
 
-    run2 = run_pipeline("What vector database should I use for a RAG platform?", user_id="alice")
+    # Phase 2 (#22): this used to ask about "vector database", which only
+    # matched a memory consolidated from a single finding that verification
+    # retries had duplicated three times. With retries replacing evidence
+    # and fusion deduplicating it, only genuinely corroborated clusters
+    # (e.g. "Graph / Knowledge", 7 items from 3 sources) are consolidated,
+    # so the related follow-up query is about knowledge graphs.
+    run2 = run_pipeline("Which knowledge graph approach should I use for a RAG platform?", user_id="alice")
     assert len(run2.retrieved_memories) > 0
     assert all(m.user_id == "alice" for m in run2.retrieved_memories)
 
-    run3 = run_pipeline("What vector database should I use for a RAG platform?", user_id="bob")
+    run3 = run_pipeline("Which knowledge graph approach should I use for a RAG platform?", user_id="bob")
     assert run3.retrieved_memories == []  # different user, no leakage
 
     run4 = run_pipeline("Compare vector databases and knowledge graphs for RAG", user_id="alice")
