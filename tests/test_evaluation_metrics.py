@@ -486,6 +486,21 @@ def test_fleet_stats_real_llm_inference_rate_distinguishes_fallback():
     assert stats["real_llm_inference_rate"] == round(1 / 3, 3)
 
 
+def test_fleet_stats_real_inference_agrees_with_quality_gate():
+    """N3 follow-up: /stats uses the same rule as the per-run gate. Empty
+    and stub labels never count; a recorded gate verdict wins."""
+    jobs = [
+        _job(JobStatus.COMPLETED, reasoning_model_used=""),
+        _job(JobStatus.COMPLETED, reasoning_model_used="stub:deterministic"),
+        _job(JobStatus.COMPLETED, reasoning_model_used="gemini:gemini-3.6-flash",
+             quality_gate={"llm_inference_succeeded": False}),
+        _job(JobStatus.COMPLETED, reasoning_model_used="gemini:gemini-3.6-flash",
+             quality_gate={"llm_inference_succeeded": True}),
+    ]
+    stats = evaluation.compute_fleet_stats(jobs)
+    assert stats["real_llm_inference_rate"] == 0.25
+
+
 def test_fleet_stats_avg_evidence_and_latency():
     jobs = [
         _job(JobStatus.COMPLETED, evidence=[{"claim": "a"}], eval_scores={"latency_ms": 200}),

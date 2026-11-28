@@ -562,6 +562,20 @@ def evaluate(
     return scores, breakdown
 
 
+_DETERMINISTIC_MODEL_PREFIXES = ("stub:deterministic", "template:deterministic")
+
+
+def _run_used_real_inference(result: dict) -> bool:
+    """Same rule as the per-run quality gate (app/api/main.py, N3). Runs
+    recorded before the gate existed fall back to the model label, where an
+    empty, stub or template label never counts as real inference."""
+    gate = result.get("quality_gate")
+    if isinstance(gate, dict) and "llm_inference_succeeded" in gate:
+        return bool(gate["llm_inference_succeeded"])
+    model_used = result.get("reasoning_model_used") or ""
+    return bool(model_used) and not model_used.startswith(_DETERMINISTIC_MODEL_PREFIXES) and "failed" not in model_used
+
+
 def compute_fleet_stats(jobs: list[ResearchJob]) -> dict:
     """
     Cross-run aggregate stats — every per-run metric above (faithfulness,
@@ -612,10 +626,7 @@ def compute_fleet_stats(jobs: list[ResearchJob]) -> dict:
     evidence_counts = [len(j.result.get("evidence") or []) for j in completed]
     latencies = [(j.result.get("eval_scores") or {}).get("latency_ms") for j in completed]
     latencies = [lm for lm in latencies if lm is not None]
-    real_inference = [
-        j for j in completed
-        if not (j.result.get("reasoning_model_used") or "").startswith("template:deterministic")
-    ]
+    real_inference = [j for j in completed if _run_used_real_inference(j.result)]
 
     return {
         "total_runs": total,
