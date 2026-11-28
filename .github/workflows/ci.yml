@@ -2,13 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
     inputs:
       deploy:
-        description: "Also run the deploy job (requires AWS secrets configured on this repo)"
+        description: "Also run the deploy jobs (requires the AWS secrets and the 'production' environment)"
         type: boolean
         default: false
 
@@ -30,14 +30,15 @@ jobs:
         run: ruff check app tests
 
       - name: Test
-        run: pytest tests/ -v
+        run: pytest tests -q -rs
         env:
-          # CI runs against the stub LLM by default — no secret required
-          # for tests to pass. Set ANTHROPIC_API_KEY as a repo secret to
-          # also exercise the real-Claude reasoning path in CI.
-          # requirements-dev.txt installs pgserver (embedded Postgres),
-          # so the pgvector/postgres adapter tests run for real here too.
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Hermetic: the suite runs on the deterministic stub LLM and
+          # tests/conftest.py blocks outbound network. No provider secret is
+          # passed to this job. requirements-dev.txt installs pgserver
+          # (embedded Postgres), so the pgvector/postgres adapter tests run.
+          LLM_BACKEND: offline-baseline
+          ANTHROPIC_API_KEY: ""
+          GEMINI_API_KEY: ""
 
   docker-build:
     runs-on: ubuntu-latest
@@ -47,16 +48,9 @@ jobs:
       - name: Build image
         run: docker build -t airw:ci .
 
-  # Real terraform validate (schema-aware — catches type errors, missing
-  # required arguments, invalid attribute references) against the actual
-  # AWS provider schema. No AWS credentials needed: `-backend=false` skips
-  # remote state, and validate never touches a real account (that's
-  # `plan`/`apply`, deliberately not run here — see the manual `deploy`
-  # job below). This runs for real in GitHub Actions even though it
-  # couldn't run in the original offline build sandbox (no
-  # registry.terraform.io reachability there) — see README's infra
-  # section for where it *was* verified from (a dev machine with
-  # internet access, same commands as here).
+  # Real terraform validate against the AWS provider schema. No AWS
+  # credentials needed: `-backend=false` skips remote state, and validate
+  # never touches a real account.
   terraform-validate:
     runs-on: ubuntu-latest
     steps:
@@ -74,18 +68,117 @@ jobs:
         working-directory: infra
         run: terraform validate
 
-  # Manual-only (workflow_dispatch with deploy=true). Not wired to push —
-  # deploying on every push to main is a decision for you to opt into
-  # deliberately, not a default this scaffold should assume.
-  # Requires repo secrets: AWS_ROLE_ARN (OIDC), ECR_REPOSITORY,
-  # TF_VAR_vpc_id, TF_VAR_vpc_subnet_ids, TF_VAR_anthropic_api_key, and the
-  # RDS vars (TF_VAR_db_subnet_group_subnet_ids, TF_VAR_rds_master_password).
-  # TF_VAR_anthropic_api_key. None of these are configured by this
-  # scaffold — this job will fail until you set them.
-  deploy:
+  # ---------------------------------------------------------------------------
+  # Deploy — manual only (workflow_dispatch with deploy=true), three jobs:
+  #   1. build-push: build and push the image, capture its immutable digest.
+  #   2. plan:       terraform plan against that digest; the saved plan is
+  #                  encrypted and uploaded as an artifact for review.
+  #   3. apply:      runs in the `production` GitHub environment (required
+  #                  reviewers are configured in the repo settings) and
+  #                  applies exactly the saved plan — never a fresh plan.
+  #
+  # Saved plans contain secret values in plain text, so the artifact is
+  # encrypted with TFPLAN_PASSPHRASE and kept for one day only.
+  #
+  # IMPORTANT: infra/ has no remote backend yet (review item #10). Until
+  # an S3 backend is configured, a CI plan starts from empty state and
+  # would try to create everything. Do not run the deploy jobs before #10.
+  #
+  # Required repo secrets: AWS_ROLE_ARN (OIDC), ECR_REPOSITORY,
+  # TFPLAN_PASSPHRASE, TF_VAR_vpc_id, TF_VAR_vpc_subnet_ids,
+  # TF_VAR_anthropic_api_key, TF_VAR_synq_api_keys, TF_VAR_synq_admin_api_key,
+  # TF_VAR_db_subnet_group_subnet_ids, TF_VAR_rds_master_password.
+  # None of these are configured by this repo; the jobs fail until set.
+  # ---------------------------------------------------------------------------
+  build-push:
     runs-on: ubuntu-latest
     needs: [test, docker-build, terraform-validate]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Build, push, capture digest
+        id: push
+        env:
+          REPO: ${{ secrets.ECR_REPOSITORY }}
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO%%/*}"
+          docker build -t "$REPO:${{ github.sha }}" .
+          docker push "$REPO:${{ github.sha }}"
+          image="$(docker inspect --format='{{index .RepoDigests 0}}' "$REPO:${{ github.sha }}")"
+          case "$image" in *@sha256:*) ;; *) echo "could not resolve an image digest" >&2; exit 1 ;; esac
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  plan:
+    runs-on: ubuntu-latest
+    needs: build-push
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      TF_VAR_container_image: ${{ needs.build-push.outputs.image }}
+      TF_VAR_vpc_id: ${{ secrets.TF_VAR_vpc_id }}
+      TF_VAR_vpc_subnet_ids: ${{ secrets.TF_VAR_vpc_subnet_ids }}
+      TF_VAR_anthropic_api_key: ${{ secrets.TF_VAR_anthropic_api_key }}
+      TF_VAR_synq_api_keys: ${{ secrets.TF_VAR_synq_api_keys }}
+      TF_VAR_synq_admin_api_key: ${{ secrets.TF_VAR_synq_admin_api_key }}
+      TF_VAR_db_subnet_group_subnet_ids: ${{ secrets.TF_VAR_db_subnet_group_subnet_ids }}
+      TF_VAR_rds_master_password: ${{ secrets.TF_VAR_rds_master_password }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+
+      - name: terraform plan (saved)
+        working-directory: infra
+        run: |
+          terraform init -input=false
+          terraform plan -input=false -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+
+      - name: Encrypt saved plan
+        working-directory: infra
+        env:
+          TFPLAN_PASSPHRASE: ${{ secrets.TFPLAN_PASSPHRASE }}
+        run: |
+          test -n "$TFPLAN_PASSPHRASE" || { echo "TFPLAN_PASSPHRASE is not set" >&2; exit 1; }
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$TFPLAN_PASSPHRASE" \
+            --symmetric --cipher-algo AES256 -o tfplan.gpg tfplan
+          rm -f tfplan
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan
+          path: infra/tfplan.gpg
+          retention-days: 1
+
+      - name: Plan summary (sensitive values are redacted by terraform show)
+        working-directory: infra
+        run: cat plan.txt >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    runs-on: ubuntu-latest
+    needs: plan
+    environment: production
     permissions:
       id-token: write
       contents: read
@@ -98,22 +191,26 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ap-south-1
 
-      - name: Build, tag, push to ECR
-        run: |
-          aws ecr get-login-password | docker login --username AWS --password-stdin "${{ secrets.ECR_REPOSITORY }}"
-          docker build -t "${{ secrets.ECR_REPOSITORY }}:${{ github.sha }}" .
-          docker push "${{ secrets.ECR_REPOSITORY }}:${{ github.sha }}"
-
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
 
-      - name: Terraform apply
+      - uses: actions/download-artifact@v4
+        with:
+          name: tfplan
+          path: infra
+
+      - name: Decrypt saved plan
+        working-directory: infra
+        env:
+          TFPLAN_PASSPHRASE: ${{ secrets.TFPLAN_PASSPHRASE }}
+        run: |
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$TFPLAN_PASSPHRASE" \
+            -o tfplan -d tfplan.gpg
+          rm -f tfplan.gpg
+
+      - name: terraform apply (the reviewed, saved plan only)
         working-directory: infra
         run: |
-          terraform init
-          terraform apply -auto-approve \
-            -var="container_image=${{ secrets.ECR_REPOSITORY }}:${{ github.sha }}" \
-            -var="vpc_id=${{ secrets.TF_VAR_vpc_id }}" \
-            -var="vpc_subnet_ids=${{ secrets.TF_VAR_vpc_subnet_ids }}" \
-            -var="anthropic_api_key=${{ secrets.TF_VAR_anthropic_api_key }}" \
-            -var="db_subnet_group_subnet_ids=${{ secrets.TF_VAR_db_subnet_group_subnet_ids }}" \
-            -var="rds_master_password=${{ secrets.TF_VAR_rds_master_password }}"
+          terraform init -input=false
+          terraform apply -input=false tfplan

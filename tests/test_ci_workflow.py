@@ -1,0 +1,82 @@
+"""Review items #4 and #12: the CI workflow triggers on `master`, runs the
+tests hermetically, and deploys only a reviewed, saved plan by digest."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+yaml = pytest.importorskip("yaml", reason="PyYAML is a dev-only test dependency")
+
+CI = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".github", "workflows", "ci.yml")
+
+
+@pytest.fixture(scope="module")
+def wf() -> dict:
+    with open(CI, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+@pytest.fixture(scope="module")
+def raw() -> str:
+    with open(CI, encoding="utf-8") as f:
+        return f.read()
+
+
+def _triggers(wf):
+    return wf.get("on", wf.get(True))  # PyYAML reads the bare key `on` as True
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_triggers_on_master(wf, event):
+    assert _triggers(wf)[event]["branches"] == ["master"]
+
+
+def test_test_job_is_hermetic_and_gets_no_provider_secret(wf):
+    steps = wf["jobs"]["test"]["steps"]
+    test_step = next(s for s in steps if s.get("name") == "Test")
+    env = test_step["env"]
+    assert env["LLM_BACKEND"] == "offline-baseline"
+    assert env["ANTHROPIC_API_KEY"] == "" and env["GEMINI_API_KEY"] == ""
+    job_text = yaml.safe_dump(wf["jobs"]["test"])
+    assert "secrets." not in job_text
+
+
+def test_no_auto_approve_anywhere(raw):
+    assert "-auto-approve" not in raw
+
+
+def test_apply_runs_in_production_environment_on_saved_plan(wf):
+    apply = wf["jobs"]["apply"]
+    assert apply["environment"] == "production"
+    assert apply["needs"] == "plan"
+    run = "\n".join(s.get("run", "") for s in apply["steps"])
+    assert "terraform apply -input=false tfplan" in run
+    assert "terraform plan" not in run
+
+
+def test_plan_is_uploaded_as_encrypted_short_lived_artifact(wf):
+    steps = wf["jobs"]["plan"]["steps"]
+    upload = next(s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+    assert upload["with"]["path"].endswith("tfplan.gpg")
+    assert upload["with"]["retention-days"] == 1
+    run = "\n".join(s.get("run", "") for s in steps)
+    assert "-out=tfplan" in run and "--symmetric" in run
+
+
+def test_deploy_uses_image_digest(wf):
+    assert wf["jobs"]["plan"]["env"]["TF_VAR_container_image"] == "${{ needs.build-push.outputs.image }}"
+    push_run = next(s for s in wf["jobs"]["build-push"]["steps"] if s.get("id") == "push")["run"]
+    assert "RepoDigests" in push_run and "@sha256:" in push_run
+
+
+def test_deploy_is_manual_only(wf):
+    cond = wf["jobs"]["build-push"]["if"]
+    assert "workflow_dispatch" in cond and "inputs.deploy" in cond
+
+
+def test_new_api_key_secrets_are_passed_to_plan(wf):
+    env = wf["jobs"]["plan"]["env"]
+    assert env["TF_VAR_synq_api_keys"] == "${{ secrets.TF_VAR_synq_api_keys }}"
+    assert env["TF_VAR_synq_admin_api_key"] == "${{ secrets.TF_VAR_synq_admin_api_key }}"
