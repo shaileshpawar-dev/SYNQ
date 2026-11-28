@@ -38,12 +38,12 @@ produced the score — surfaced via PipelineState.eval_breakdown to
 /metrics and the dashboard so a developer can see *why* a number is
 what it is, not just the number itself.
 
-Pricing note: Claude Sonnet 5 is $2/$10 per million input/output tokens
-as introductory pricing through Aug 31, 2026; standard pricing of
-$3/$15 begins Sep 1, 2026 (source: platform.claude.com/docs/en/about-
-claude/pricing, checked 2026-08-22). PRICING_PER_MILLION below is a
-best-effort snapshot — verify current rates there before trusting
-cost_usd for real budgeting.
+Pricing note: Claude Sonnet 5 had $2/$10 per million input/output tokens
+introductory pricing through Aug 31, 2026; standard pricing of $3/$15
+applies since Sep 1, 2026 (source: platform.claude.com/docs/en/about-
+claude/pricing, checked 2026-08-22; table updated 2026-11-28).
+PRICING_PER_MILLION below is a best-effort snapshot — verify current
+rates there before trusting cost_usd for real budgeting.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ _STOPWORDS = {"the", "a", "an", "is", "are", "of", "for", "and", "to", "in", "on
 
 PRICING_PER_MILLION = {
     # {model_name_substring: (input_$/M, output_$/M)}
-    "claude-sonnet-5": (2.00, 10.00),   # intro pricing through 2026-08-31; $3/$15 standard from 2026-09-01
+    "claude-sonnet-5": (3.00, 15.00),   # standard pricing since 2026-09-01; verify at https://platform.claude.com/docs/en/about-claude/pricing
     "claude-opus": (5.00, 25.00),
     "claude-haiku": (1.00, 5.00),
     "claude-fable": (10.00, 50.00),

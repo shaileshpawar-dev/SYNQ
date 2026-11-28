@@ -77,7 +77,9 @@ def test_cost_zero_for_stub_usage():
 
 def test_cost_computed_for_real_usage():
     cost = evaluation.compute_cost_usd("claude:claude-sonnet-5", {"input_tokens": 1_000_000, "output_tokens": 1_000_000})
-    assert cost == pytest.approx(2.00 + 10.00, rel=1e-3)
+    # #26: standard Sonnet 5 pricing ($3/$15 per million) since 2026-09-01;
+    # this test previously encoded the expired $2/$10 introductory rate.
+    assert cost == pytest.approx(3.00 + 15.00, rel=1e-3)
 
 
 def test_trace_store_records_and_retrieves(tmp_path):
