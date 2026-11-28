@@ -29,12 +29,39 @@ HERMETIC_LLM_BACKEND = "hermetic-test-stub"
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", ""}
 
+# Test-only API keys (Phase 1, #1). Write routes fail closed without
+# configured keys, so the suite configures these and existing API tests
+# authenticate as admin via AUTH_HEADERS. Auth behaviour itself is
+# covered in tests/test_api_auth.py, which changes these per test.
+TEST_USER_KEY = "test-user-key"
+TEST_ADMIN_KEY = "test-admin-key"
+AUTH_HEADERS = {"X-API-Key": TEST_ADMIN_KEY}
+USER_HEADERS = {"X-API-Key": TEST_USER_KEY}
+_SUITE_DEFAULTS = {
+    "SYNQ_API_KEYS": TEST_USER_KEY,
+    "SYNQ_ADMIN_API_KEY": TEST_ADMIN_KEY,
+    # Generous limits so tests that create many runs aren't throttled;
+    # the rate-limit / concurrency tests set tight values themselves.
+    "SYNQ_RATE_LIMIT": "100000/60",
+    "MAX_CONCURRENT_JOBS": "100000",
+}
+
 
 def _make_hermetic() -> None:
     for name in _PROVIDER_ENV_VARS:
         os.environ.pop(name, None)
+    os.environ.pop("SYNQ_AUTH_DISABLED", None)
     os.environ["LLM_BACKEND"] = HERMETIC_LLM_BACKEND
     os.environ["SYNQ_ENV"] = "test"
+    os.environ.update(_SUITE_DEFAULTS)
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    from app.api.security import run_creation_limiter
+    run_creation_limiter.reset()
+    yield
+    run_creation_limiter.reset()
 
 
 def pytest_configure(config) -> None:
@@ -56,7 +83,8 @@ def hermetic_environment():
     """Clears provider credentials, pins LLM_BACKEND to the stub, and
     blocks every non-loopback socket connection and DNS lookup for the
     whole session."""
-    saved = {name: os.environ.get(name) for name in (*_PROVIDER_ENV_VARS, "LLM_BACKEND", "SYNQ_ENV")}
+    saved = {name: os.environ.get(name)
+             for name in (*_PROVIDER_ENV_VARS, *_SUITE_DEFAULTS, "LLM_BACKEND", "SYNQ_ENV", "SYNQ_AUTH_DISABLED")}
     _make_hermetic()
 
     real_connect = socket.socket.connect

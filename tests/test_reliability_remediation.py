@@ -14,6 +14,8 @@ import sys
 
 from fastapi.testclient import TestClient
 
+from tests.conftest import AUTH_HEADERS
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from app.adapters.graph_store import NetworkXGraphStore
@@ -227,7 +229,7 @@ def test_api_status_reports_quality_passed_on_degraded_run(tmp_path, monkeypatch
     from tests.conftest import wait_for_completion
 
     monkeypatch.chdir(tmp_path)
-    client = TestClient(app)
+    client = TestClient(app, headers=AUTH_HEADERS)
 
     # Patch get_llm to return the failing LLM
     failing_llm = _FailingLLM()

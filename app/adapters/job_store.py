@@ -135,6 +135,15 @@ class JobStore:
             conn.commit()
             return cur.rowcount > 0
 
+    def count_active(self) -> int:
+        """Number of runs currently queued or running (the concurrency cap)."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status IN (?, ?)",
+                (JobStatus.QUEUED.value, JobStatus.RUNNING.value),
+            ).fetchone()
+            return int(row[0]) if row else 0
+
     def list_recent(self, limit: int = 20) -> list[ResearchJob]:
         with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row

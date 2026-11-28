@@ -25,7 +25,15 @@ import uuid
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -33,6 +41,11 @@ from app.adapters.job_store import get_job_store
 from app.adapters.llm import get_llm
 from app.adapters.trace_store import get_trace_store
 from app.api.dashboard import DASHBOARD_HTML
+from app.api.security import (
+    enforce_run_creation_limits,
+    require_admin_key,
+    require_api_key,
+)
 from app.core import evaluation
 from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
 from app.core.graph import run_pipeline
@@ -244,12 +257,15 @@ def health() -> dict:
 
 
 @app.post("/research", response_model=ResearchJob, status_code=202)
-def create_research(req: ResearchRequest, background_tasks: BackgroundTasks) -> ResearchJob:
+def create_research(req: ResearchRequest, background_tasks: BackgroundTasks, request: Request,
+                    _role: str = Depends(require_api_key)) -> ResearchJob:
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="query must not be empty")
 
+    job_store = get_job_store()
+    enforce_run_creation_limits(request, active_jobs=job_store.count_active())
     run_id = uuid.uuid4().hex[:10]
-    job = get_job_store().create(run_id, req.query, req.user_id)
+    job = job_store.create(run_id, req.query, req.user_id)
     background_tasks.add_task(_execute_research_job, run_id, req.query, req.user_id)
     return job
 
@@ -310,7 +326,7 @@ def get_research_metrics(run_id: str) -> dict:
 
 
 @app.delete("/research/{run_id}", status_code=204)
-def delete_research(run_id: str) -> Response:
+def delete_research(run_id: str, _role: str = Depends(require_admin_key)) -> Response:
     """Permanently removes one research run (and its trace, if any) —
     the frontend's history delete feature. Validates the id exists
     first (404, not a silent no-op) and touches only that run's own
@@ -339,13 +355,13 @@ def get_trace(run_id: str) -> dict:
 
 
 @app.get("/runs")
-def list_runs(limit: int = 20) -> list[dict]:
+def list_runs(limit: int = Query(20, ge=1, le=100)) -> list[dict]:
     """Recent runs summary (any status) — powers the /dashboard view."""
     return [j.model_dump() for j in get_job_store().list_recent(limit=limit)]
 
 
 @app.get("/stats")
-def fleet_stats(limit: int = 50) -> dict:
+def fleet_stats(limit: int = Query(50, ge=1, le=100)) -> dict:
     """Cross-run aggregate stats over the last `limit` runs — completion
     rate, verification pass rate, average confidence/evidence/latency,
     and what fraction of completed runs used real LLM inference versus

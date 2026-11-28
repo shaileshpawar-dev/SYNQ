@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.main import app
-from tests.conftest import wait_for_completion
+from tests.conftest import AUTH_HEADERS, wait_for_completion
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +30,7 @@ def _isolated_data_dir(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client():
-    return TestClient(app)
+    return TestClient(app, headers=AUTH_HEADERS)
 
 
 def test_create_run_returns_202_with_run_id_immediately(client):

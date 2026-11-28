@@ -14,6 +14,7 @@ from app.core.graph import run_pipeline
 from app.core.models import Evidence, FusedKnowledge, ReasoningOutput, SubTask
 from app.tools.arxiv_search import ArxivSearchTool
 from app.tools.registry import ToolRegistry
+from tests.conftest import AUTH_HEADERS
 
 
 @pytest.fixture(autouse=True)
@@ -194,7 +195,7 @@ def test_api_trace_endpoints():
     from app.api.main import app
     from tests.conftest import wait_for_completion
 
-    client = TestClient(app)
+    client = TestClient(app, headers=AUTH_HEADERS)
 
     resp = client.post("/research", json={"query": "Compare memory architectures for agents"})
     run_id = resp.json()["run_id"]

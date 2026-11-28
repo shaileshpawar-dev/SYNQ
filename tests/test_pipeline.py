@@ -10,6 +10,7 @@ from app.adapters.vector_store import FaissVectorStore
 from app.core.graph import run_pipeline
 from app.core.intent_analyzer import analyze
 from app.core.models import IntentType
+from tests.conftest import AUTH_HEADERS
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +54,7 @@ def test_api_health_and_research():
     from app.api.main import app
     from tests.conftest import wait_for_completion
 
-    client = TestClient(app)
+    client = TestClient(app, headers=AUTH_HEADERS)
 
     health = client.get("/health")
     assert health.status_code == 200
@@ -74,6 +75,6 @@ def test_api_health_and_research():
 
 def test_api_rejects_empty_query():
     from app.api.main import app
-    client = TestClient(app)
+    client = TestClient(app, headers=AUTH_HEADERS)
     resp = client.post("/research", json={"query": "   "})
     assert resp.status_code == 400

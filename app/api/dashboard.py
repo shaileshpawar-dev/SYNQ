@@ -356,6 +356,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .char-count { font-family: var(--mono); font-size: 0.76rem; color: var(--text-faint); }
   .char-count.near-limit { color: var(--warn); }
   .composer-error { color: var(--err); font-size: 0.8rem; margin-top: var(--sp-3); display: none; }
+  .api-key-row { margin-top: var(--sp-4); }
+  .composer .api-key-row label { font-size: 0.82rem; margin-bottom: var(--sp-2); }
+  .api-key-row input {
+    width: 100%; box-sizing: border-box; padding: 8px 12px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    font: inherit; font-size: 0.85rem; outline: none;
+  }
+  .api-key-row input:focus { border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .api-key-help { color: var(--text-faint); font-size: 0.75rem; margin: var(--sp-2) 0 0; }
 
   .btn-submit {
     display: inline-flex; align-items: center; gap: 9px; padding: 11px 22px; border-radius: var(--radius);
@@ -1110,6 +1119,35 @@ function confirmDialog({ title, message, confirmLabel, danger }) {
    Delete research — validated server-side (404 on unknown id); on
    success removes it from local state/UI and re-syncs fleet stats.
 ===================================================================== */
+/* API key — write routes (start/delete research) need an X-API-Key.
+   The key is typed by the user and kept only in this tab's
+   sessionStorage; it is never embedded in this page. */
+const API_KEY_STORAGE = 'synq.apiKey';
+function getApiKey() {
+  try { return sessionStorage.getItem(API_KEY_STORAGE) || ''; } catch (e) { return ''; }
+}
+function setApiKey(value) {
+  try {
+    if (value) sessionStorage.setItem(API_KEY_STORAGE, value);
+    else sessionStorage.removeItem(API_KEY_STORAGE);
+  } catch (e) { /* storage unavailable: the key lives only in the field */ }
+}
+function withApiKey(headers) {
+  const key = getApiKey();
+  const out = Object.assign({}, headers || {});
+  if (key) out['X-API-Key'] = key;
+  return out;
+}
+function writeErrorMessage(status, detail, action) {
+  if (status === 401) return `An API key is required to ${action}. Enter it in the API key field on the Research page.`;
+  if (status === 403) return action === 'delete research'
+    ? 'This API key cannot delete research. Deleting needs the admin key.'
+    : 'That API key was rejected. Check it and try again.';
+  if (status === 429) return (typeof detail === 'string' && detail) || 'Too many requests. Please wait and try again.';
+  if (status === 503) return (typeof detail === 'string' && detail) || 'The server has no API keys configured, so this action is disabled.';
+  return null;
+}
+
 async function deleteRun(runId, queryText) {
   const ok = await confirmDialog({
     title: 'Delete research?',
@@ -1121,9 +1159,14 @@ async function deleteRun(runId, queryText) {
 
   let res;
   try {
-    res = await fetch(`/research/${runId}`, { method: 'DELETE' });
+    res = await fetch(`/research/${runId}`, { method: 'DELETE', headers: withApiKey({}) });
   } catch (e) {
     showToast('Unable to delete research. Please try again.', 'err');
+    return;
+  }
+  if ([401, 403, 429, 503].includes(res.status)) {
+    const body = await res.json().catch(() => ({}));
+    showToast(writeErrorMessage(res.status, body.detail, 'delete research'), 'err');
     return;
   }
   if (!res.ok && res.status !== 404) {
@@ -1419,11 +1462,20 @@ function renderComposerLanding() {
     const query = textarea.value.trim();
     if (!query) { errorSlot.style.display = 'block'; errorSlot.textContent = 'Enter a research question first.'; return; }
     submitBtn.disabled = true; submitBtn.textContent = 'Starting…'; errorSlot.style.display = 'none';
-    const res = await fetch('/research', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query }) });
+    let res;
+    try {
+      res = await fetch('/research', { method: 'POST', headers: withApiKey({ 'content-type': 'application/json' }), body: JSON.stringify({ query }) });
+    } catch (e) {
+      errorSlot.style.display = 'block';
+      errorSlot.textContent = 'Could not reach the server. Please try again.';
+      submitBtn.disabled = false; submitBtn.textContent = 'Start Research →';
+      return;
+    }
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       errorSlot.style.display = 'block';
-      errorSlot.textContent = (body.detail && typeof body.detail === 'string' ? body.detail : 'Request rejected — check the length and content of your query.');
+      errorSlot.textContent = writeErrorMessage(res.status, body.detail, 'start research')
+        || (body.detail && typeof body.detail === 'string' ? body.detail : 'Request rejected — check the length and content of your query.');
       submitBtn.disabled = false; submitBtn.textContent = 'Start Research →';
       return;
     }
@@ -1436,10 +1488,23 @@ function renderComposerLanding() {
   const exampleBtn = el('button', { class: 'btn-example', type: 'button' }, [icon('zap', 14), el('span', {}, 'Example Research')]);
   exampleBtn.addEventListener('click', () => { textarea.value = EXAMPLE_QUERY; updateCounter(); textarea.focus(); });
 
+  const apiKeyInput = el('input', {
+    id: 'api-key-input', type: 'password', autocomplete: 'off', spellcheck: 'false',
+    placeholder: 'Needed to start or delete research', 'aria-describedby': 'api-key-help',
+  });
+  apiKeyInput.value = getApiKey();
+  apiKeyInput.addEventListener('input', () => setApiKey(apiKeyInput.value.trim()));
+  const apiKeyRow = el('div', { class: 'api-key-row' }, [
+    el('label', { for: 'api-key-input' }, 'API key'),
+    apiKeyInput,
+    el('p', { id: 'api-key-help', class: 'api-key-help' }, 'Kept only in this browser tab (sessionStorage) and sent as the X-API-Key header.'),
+  ]);
+
   page.appendChild(el('div', { class: 'composer' }, el('div', { class: 'composer-inner' }, [
     el('label', { for: 'query-input' }, 'What would you like SYNQ to investigate?'),
     el('p', { class: 'composer-sub' }, 'Ask a complex question. SYNQ will plan the investigation and coordinate the appropriate research agents.'),
     textarea,
+    apiKeyRow,
     el('div', { class: 'composer-foot' }, [counter, el('div', { style: 'display:flex; gap:10px; align-items:center;' }, [exampleBtn, submitBtn])]),
     errorSlot,
   ])));
