@@ -102,18 +102,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Review item #10: without a remote backend a CI plan starts from
+      # empty state and would try to create every resource. Refuse to run.
+      - name: Require a remote Terraform backend
+        run: |
+          if [ ! -f infra/backend.tf ]; then
+            echo "infra/backend.tf is missing: configure the S3 backend (review item #10) before deploying from CI." >&2
+            exit 1
+          fi
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ap-south-1
 
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ECR_REPOSITORY must be the full repository URI,
+      # e.g. <account>.dkr.ecr.ap-south-1.amazonaws.com/synq
       - name: Build, push, capture digest
         id: push
         env:
           REPO: ${{ secrets.ECR_REPOSITORY }}
         run: |
-          aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO%%/*}"
           docker build -t "$REPO:${{ github.sha }}" .
           docker push "$REPO:${{ github.sha }}"
           image="$(docker inspect --format='{{index .RepoDigests 0}}' "$REPO:${{ github.sha }}")"
@@ -150,18 +163,22 @@ jobs:
 
       - name: terraform plan (saved)
         working-directory: infra
+        # Review the plan in this job's log (visible to repo readers;
+        # sensitive-marked values are redacted). No full plan is copied to
+        # the public step summary.
         run: |
           terraform init -input=false
           terraform plan -input=false -out=tfplan
-          terraform show -no-color tfplan > plan.txt
 
+      # The passphrase goes in on stdin (--passphrase-fd 0), never argv,
+      # so it can't appear in the runner's process list.
       - name: Encrypt saved plan
         working-directory: infra
         env:
           TFPLAN_PASSPHRASE: ${{ secrets.TFPLAN_PASSPHRASE }}
         run: |
           test -n "$TFPLAN_PASSPHRASE" || { echo "TFPLAN_PASSPHRASE is not set" >&2; exit 1; }
-          gpg --batch --yes --pinentry-mode loopback --passphrase "$TFPLAN_PASSPHRASE" \
+          printf '%s' "$TFPLAN_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
             --symmetric --cipher-algo AES256 -o tfplan.gpg tfplan
           rm -f tfplan
 
@@ -170,10 +187,6 @@ jobs:
           name: tfplan
           path: infra/tfplan.gpg
           retention-days: 1
-
-      - name: Plan summary (sensitive values are redacted by terraform show)
-        working-directory: infra
-        run: cat plan.txt >> "$GITHUB_STEP_SUMMARY"
 
   apply:
     runs-on: ubuntu-latest
@@ -205,7 +218,7 @@ jobs:
         env:
           TFPLAN_PASSPHRASE: ${{ secrets.TFPLAN_PASSPHRASE }}
         run: |
-          gpg --batch --yes --pinentry-mode loopback --passphrase "$TFPLAN_PASSPHRASE" \
+          printf '%s' "$TFPLAN_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
             -o tfplan -d tfplan.gpg
           rm -f tfplan.gpg
 

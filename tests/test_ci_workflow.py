@@ -76,6 +76,28 @@ def test_deploy_is_manual_only(wf):
     assert "workflow_dispatch" in cond and "inputs.deploy" in cond
 
 
+def test_deploy_refuses_to_run_without_a_remote_backend(wf):
+    """Self-review: without #10's S3 backend a CI plan starts from empty state."""
+    steps = wf["jobs"]["build-push"]["steps"]
+    guard = next(s for s in steps if s.get("name") == "Require a remote Terraform backend")
+    assert "infra/backend.tf" in guard["run"] and "exit 1" in guard["run"]
+    assert steps.index(guard) < next(i for i, s in enumerate(steps) if s.get("id") == "push")
+
+
+def test_gpg_passphrase_never_on_the_command_line(raw):
+    assert '--passphrase "' not in raw
+    assert raw.count("--passphrase-fd 0") == 2
+
+
+def test_plan_is_not_copied_to_public_step_summary(raw):
+    assert "GITHUB_STEP_SUMMARY" not in raw
+
+
+def test_ecr_login_uses_the_official_action(wf):
+    uses = [s.get("uses", "") for s in wf["jobs"]["build-push"]["steps"]]
+    assert "aws-actions/amazon-ecr-login@v2" in uses
+
+
 def test_new_api_key_secrets_are_passed_to_plan(wf):
     env = wf["jobs"]["plan"]["env"]
     assert env["TF_VAR_synq_api_keys"] == "${{ secrets.TF_VAR_synq_api_keys }}"
