@@ -389,10 +389,15 @@ def delete_research(run_id: str, _caller: Caller = Depends(require_admin_key)) -
     first (404, not a silent no-op) and touches only that run's own
     rows; every other run, and the job/trace stores themselves, are
     unaffected."""
-    if not get_job_store().delete(run_id):
+    job_store = get_job_store()
+    if job_store.get(run_id) is None:
         raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
+    # #14: dependent data first, the job row last, so a failure part-way
+    # leaves the run visible (and deletable again) instead of orphaning
+    # its memories behind an already-deleted job.
+    get_memory_store().remove_run(run_id)
     get_trace_store().delete(run_id)
-    get_memory_store().remove_run(run_id)  # #14: a deleted run leaves no memories behind
+    job_store.delete(run_id)
     return Response(status_code=204)
 
 

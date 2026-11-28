@@ -262,7 +262,8 @@ def route_after_verify(state: PipelineState) -> str:
     # A retry must change something (#22): if the augmented query is the
     # same as the one the last attempt used, re-running deterministic
     # agents can only reproduce the same evidence.
-    if retry_query.augment_query(state.query, state.verification.unsupported_claims) == state.agent_query:
+    next_query = retry_query.augment_query(state.query, state.verification.unsupported_claims)
+    if next_query == state.agent_query or next_query in {a["query"] for a in state.agent_attempts}:
         return "reflect"
     return "retry"
 

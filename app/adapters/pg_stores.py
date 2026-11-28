@@ -18,7 +18,20 @@ from datetime import datetime, timedelta, timezone
 from app.core.models import JobStatus, PipelineState, ResearchJob
 
 _CONNECTIONS: dict[str, object] = {}
+_SCHEMA_READY: set[tuple[str, str]] = set()
 _LOCK = threading.Lock()
+
+
+def _ensure_schema(conn, dsn: str, name: str, statements: list[str]) -> None:
+    """Runs the idempotent DDL once per (DSN, store) per process, not on
+    every get_job_store()/get_trace_store() call."""
+    with _LOCK:
+        if (dsn, name) in _SCHEMA_READY:
+            return
+    for sql in statements:
+        conn.execute(sql)
+    with _LOCK:
+        _SCHEMA_READY.add((dsn, name))
 
 
 def _connection(dsn: str):
@@ -27,7 +40,7 @@ def _connection(dsn: str):
     import psycopg
     with _LOCK:
         conn = _CONNECTIONS.get(dsn)
-        if conn is None or conn.closed:
+        if conn is None or conn.closed or conn.broken:
             conn = psycopg.connect(dsn, autocommit=True)
             _CONNECTIONS[dsn] = conn
         return conn
@@ -40,7 +53,7 @@ def _now() -> str:
 class PostgresJobStore:
     def __init__(self, dsn: str):
         self._conn = _connection(dsn)
-        self._conn.execute(
+        _ensure_schema(self._conn, dsn, "jobs", [
             """
             CREATE TABLE IF NOT EXISTS jobs (
                 seq BIGSERIAL,
@@ -56,9 +69,9 @@ class PostgresJobStore:
                 error TEXT,
                 result_json TEXT
             )
-            """
-        )
-        self._conn.execute("CREATE INDEX IF NOT EXISTS jobs_user_created ON jobs (user_id, created_at DESC)")
+            """,
+            "CREATE INDEX IF NOT EXISTS jobs_user_created ON jobs (user_id, created_at DESC)",
+        ])
 
     _COLS = ("run_id", "query", "user_id", "status", "created_at", "started_at", "completed_at",
              "current_stage", "progress", "error", "result_json")
@@ -139,7 +152,7 @@ class PostgresJobStore:
 class PostgresTraceStore:
     def __init__(self, dsn: str):
         self._conn = _connection(dsn)
-        self._conn.execute(
+        _ensure_schema(self._conn, dsn, "traces", [
             """
             CREATE TABLE IF NOT EXISTS traces (
                 run_id TEXT PRIMARY KEY,
@@ -159,15 +172,17 @@ class PostgresTraceStore:
                 confidence DOUBLE PRECISION,
                 cost_usd DOUBLE PRECISION,
                 total_latency_ms INTEGER,
-                relevance TEXT
+                relevance TEXT,
+                verification_method TEXT
             )
-            """
-        )
+            """,
+            "ALTER TABLE traces ADD COLUMN IF NOT EXISTS verification_method TEXT",
+        ])
 
     _COLS = ("run_id", "query", "started_at", "finished_at", "node_timings_ms", "agent_calls", "tool_calls",
              "tool_call_count", "verification_loops", "reasoning_model_used", "reasoning_strategy",
              "faithfulness", "hallucination_rate", "citation_accuracy", "confidence", "cost_usd",
-             "total_latency_ms", "relevance")
+             "total_latency_ms", "relevance", "verification_method")
 
     def record(self, state: PipelineState) -> None:
         from app.adapters.trace_store import trace_row

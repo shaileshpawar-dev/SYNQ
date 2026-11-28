@@ -447,6 +447,11 @@ class PostgresMemoryStore:
 
     def remove_run(self, run_id: str) -> dict:
         """#14: same contract as MemoryStore.remove_run."""
+        with self._conn.transaction():  # all-or-nothing
+            updated, deleted = self._remove_run_rows(run_id)
+        return {"memories_updated": updated, "memories_deleted": deleted}
+
+    def _remove_run_rows(self, run_id: str) -> tuple[int, int]:
         rows = self._conn.execute(
             "SELECT memory_id, source_run_ids FROM semantic_memories WHERE source_run_ids @> %s::jsonb",
             (json.dumps([run_id]),),
@@ -465,7 +470,7 @@ class PostgresMemoryStore:
                 self._conn.execute("DELETE FROM semantic_memories WHERE memory_id = %s", (memory_id,))
                 deleted += 1
         self._conn.execute("DELETE FROM episodes WHERE run_id = %s", (run_id,))
-        return {"memories_updated": updated, "memories_deleted": deleted}
+        return updated, deleted
 
     def retrieve_relevant_memories(self, user_id: str, query: str, limit: int = 3) -> list[SemanticMemory]:
         rows = self._conn.execute(

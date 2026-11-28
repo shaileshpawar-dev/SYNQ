@@ -49,6 +49,7 @@ def trace_row(state: PipelineState) -> tuple:
         ev.cost_usd if ev else None,
         ev.latency_ms if ev else None,
         json.dumps(state.relevance_stats) if state.relevance_stats is not None else None,
+        state.verification.verification_method if state.verification else None,
     )
 
 
@@ -69,6 +70,7 @@ class TraceStore:
         ("tool_call_count", "ALTER TABLE traces ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0"),
         ("reasoning_strategy", "ALTER TABLE traces ADD COLUMN reasoning_strategy TEXT"),
         ("relevance", "ALTER TABLE traces ADD COLUMN relevance TEXT"),
+        ("verification_method", "ALTER TABLE traces ADD COLUMN verification_method TEXT"),
     ]
 
     def _connect(self) -> sqlite3.Connection:
@@ -96,7 +98,8 @@ class TraceStore:
                     confidence REAL,
                     cost_usd REAL,
                     total_latency_ms INTEGER,
-                    relevance TEXT
+                    relevance TEXT,
+                    verification_method TEXT
                 )
                 """
             )
@@ -113,8 +116,9 @@ class TraceStore:
                 "(run_id, query, started_at, finished_at, node_timings_ms, agent_calls, "
                 "tool_calls, tool_call_count, "
                 "verification_loops, reasoning_model_used, reasoning_strategy, faithfulness, hallucination_rate, "
-                "citation_accuracy, confidence, cost_usd, total_latency_ms, relevance) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "citation_accuracy, confidence, cost_usd, total_latency_ms, relevance, "
+                "verification_method) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 trace_row(state),
             )
             conn.commit()
