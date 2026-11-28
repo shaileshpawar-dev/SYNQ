@@ -45,6 +45,48 @@ resource "aws_secretsmanager_secret_version" "anthropic_api_key" {
   secret_string = var.anthropic_api_key
 }
 
+# API keys for the write routes (app/api/security.py, review item #1).
+# The app fails closed (503 on POST/DELETE) if neither is set.
+variable "synq_api_keys" {
+  description = "Comma-separated user API keys for POST /research. Pass via TF_VAR_synq_api_keys; never commit a real value."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = length(trimspace(var.synq_api_keys)) > 0
+    error_message = "synq_api_keys must not be empty."
+  }
+}
+
+variable "synq_admin_api_key" {
+  description = "Admin API key (required for DELETE /research/{id}). Pass via TF_VAR_synq_admin_api_key; never commit a real value."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = length(trimspace(var.synq_admin_api_key)) > 0
+    error_message = "synq_admin_api_key must not be empty."
+  }
+}
+
+resource "aws_secretsmanager_secret" "synq_api_keys" {
+  name = "airw/synq-api-keys"
+}
+
+resource "aws_secretsmanager_secret_version" "synq_api_keys" {
+  secret_id     = aws_secretsmanager_secret.synq_api_keys.id
+  secret_string = var.synq_api_keys
+}
+
+resource "aws_secretsmanager_secret" "synq_admin_api_key" {
+  name = "airw/synq-admin-api-key"
+}
+
+resource "aws_secretsmanager_secret_version" "synq_admin_api_key" {
+  secret_id     = aws_secretsmanager_secret.synq_admin_api_key.id
+  secret_string = var.synq_admin_api_key
+}
+
 resource "aws_ecs_cluster" "airw" {
   name = "airw-cluster"
 }
@@ -120,9 +162,13 @@ resource "aws_iam_role_policy" "airw_execution_secrets" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect   = "Allow"
-      Action   = ["secretsmanager:GetSecretValue"]
-      Resource = [aws_secretsmanager_secret.anthropic_api_key.arn]
+      Effect = "Allow"
+      Action = ["secretsmanager:GetSecretValue"]
+      Resource = [
+        aws_secretsmanager_secret.anthropic_api_key.arn,
+        aws_secretsmanager_secret.synq_api_keys.arn,
+        aws_secretsmanager_secret.synq_admin_api_key.arn,
+      ]
     }]
   })
 }
@@ -161,7 +207,15 @@ resource "aws_ecs_task_definition" "airw_api" {
         {
           name      = "ANTHROPIC_API_KEY"
           valueFrom = aws_secretsmanager_secret.anthropic_api_key.arn
-        }
+        },
+        {
+          name      = "SYNQ_API_KEYS"
+          valueFrom = aws_secretsmanager_secret.synq_api_keys.arn
+        },
+        {
+          name      = "SYNQ_ADMIN_API_KEY"
+          valueFrom = aws_secretsmanager_secret.synq_admin_api_key.arn
+        },
       ]
 
       logConfiguration = {
