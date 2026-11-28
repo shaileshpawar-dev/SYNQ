@@ -139,7 +139,9 @@ class JobStore:
         with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,),
+                # rowid breaks created_at ties (Windows' clock resolution is
+                # ~15 ms, so consecutive creates often share a timestamp).
+                "SELECT * FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,),
             ).fetchall()
             return [self._row_to_job(r) for r in rows]
 
