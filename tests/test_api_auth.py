@@ -176,6 +176,50 @@ def test_concurrency_cap_returns_429(client, monkeypatch, tmp_path):
     assert client.post("/research", json=QUERY, headers=USER_HEADERS).status_code == 202
 
 
+def test_stale_active_rows_do_not_hold_concurrency_slots(client, monkeypatch):
+    """Rows stranded as queued/running by a crash must not lock everyone out."""
+    import sqlite3
+    monkeypatch.setenv("MAX_CONCURRENT_JOBS", "1")
+    store = JobStore()
+    store.create("stranded", "q", "u")
+    store.mark_running("stranded")
+    with sqlite3.connect("data/jobs.db") as conn:
+        conn.execute("UPDATE jobs SET created_at = '2000-01-01T00:00:00+00:00' WHERE run_id = 'stranded'")
+    assert client.post("/research", json=QUERY, headers=USER_HEADERS).status_code == 202
+
+
+def test_concurrent_posts_cannot_exceed_the_cap(client, monkeypatch):
+    """Count-then-create is atomic: with slow job creation, parallel POSTs
+    still admit at most MAX_CONCURRENT_JOBS queued runs."""
+    import threading
+    import time
+
+    from app.api import main as api_main
+
+    monkeypatch.setenv("MAX_CONCURRENT_JOBS", "2")
+    # Keep created jobs 'queued' (background task does nothing) and widen
+    # the race window between counting and inserting.
+    monkeypatch.setattr(api_main, "_execute_research_job", lambda *a, **k: None)
+    real_count = JobStore.count_active
+
+    def slow_count(self, *a, **k):
+        n = real_count(self, *a, **k)
+        time.sleep(0.05)
+        return n
+    monkeypatch.setattr(JobStore, "count_active", slow_count)
+
+    statuses = []
+    def post():
+        statuses.append(client.post("/research", json=QUERY, headers=USER_HEADERS).status_code)
+    threads = [threading.Thread(target=post) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert statuses.count(202) == 2
+    assert statuses.count(429) == 4
+
+
 def test_concurrency_cap_default_is_3(monkeypatch):
     monkeypatch.delenv("MAX_CONCURRENT_JOBS", raising=False)
     assert security.max_concurrent_jobs() == 3

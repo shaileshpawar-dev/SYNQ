@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.core.models import JobStatus, ResearchJob
@@ -135,13 +135,19 @@ class JobStore:
             conn.commit()
             return cur.rowcount > 0
 
-    def count_active(self) -> int:
-        """Number of runs currently queued or running (the concurrency cap)."""
+    def count_active(self, max_age_minutes: float | None = None) -> int:
+        """Number of runs currently queued or running (the concurrency cap).
+        With max_age_minutes, rows created longer ago than that are ignored,
+        so runs stranded by a crash or redeploy (never marked failed until
+        #28's startup recovery exists) can't hold slots forever."""
+        sql = "SELECT COUNT(*) FROM jobs WHERE status IN (?, ?)"
+        params: list = [JobStatus.QUEUED.value, JobStatus.RUNNING.value]
+        if max_age_minutes is not None:
+            cutoff = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
+            sql += " AND created_at >= ?"
+            params.append(cutoff.isoformat())
         with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM jobs WHERE status IN (?, ?)",
-                (JobStatus.QUEUED.value, JobStatus.RUNNING.value),
-            ).fetchone()
+            row = conn.execute(sql, params).fetchone()
             return int(row[0]) if row else 0
 
     def list_recent(self, limit: int = 20) -> list[ResearchJob]:

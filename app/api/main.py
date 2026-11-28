@@ -21,6 +21,7 @@ completed yet — they don't fabricate partial results.
 from __future__ import annotations
 
 import os
+import threading
 import uuid
 from contextlib import asynccontextmanager
 
@@ -266,6 +267,12 @@ def health() -> dict:
     return {"status": "ok", "active_llm": llm.name}
 
 
+_run_creation_lock = threading.Lock()
+# Queued/running rows older than this don't count toward the concurrency
+# cap, so a crash or redeploy that strands rows can't lock everyone out.
+ACTIVE_JOB_MAX_AGE_MINUTES = 30
+
+
 @app.post("/research", response_model=ResearchJob, status_code=202)
 def create_research(req: ResearchRequest, background_tasks: BackgroundTasks, request: Request,
                     _role: str = Depends(require_api_key)) -> ResearchJob:
@@ -273,9 +280,14 @@ def create_research(req: ResearchRequest, background_tasks: BackgroundTasks, req
         raise HTTPException(status_code=400, detail="query must not be empty")
 
     job_store = get_job_store()
-    enforce_run_creation_limits(request, active_jobs=job_store.count_active())
-    run_id = uuid.uuid4().hex[:10]
-    job = job_store.create(run_id, req.query, req.user_id)
+    # Count-then-create under one lock so concurrent POSTs (FastAPI runs
+    # sync routes in a threadpool) can't both pass the concurrency cap.
+    # Per process only; several ECS tasks each enforce their own cap.
+    with _run_creation_lock:
+        active = job_store.count_active(max_age_minutes=ACTIVE_JOB_MAX_AGE_MINUTES)
+        enforce_run_creation_limits(request, active_jobs=active)
+        run_id = uuid.uuid4().hex[:10]
+        job = job_store.create(run_id, req.query, req.user_id)
     background_tasks.add_task(_execute_research_job, run_id, req.query, req.user_id)
     return job
 
