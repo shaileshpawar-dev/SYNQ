@@ -179,13 +179,15 @@ class JobStore:
             conn.commit()
             return cur.rowcount
 
-    def list_recent(self, limit: int = 20) -> list[ResearchJob]:
+    def list_recent(self, limit: int = 20, user_id: str | None = None) -> list[ResearchJob]:
+        """Newest first; with user_id, only that caller's runs (#15)."""
+        where, params = ("WHERE user_id = ? ", [user_id]) if user_id is not None else ("", [])
         with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 # rowid breaks created_at ties (Windows' clock resolution is
                 # ~15 ms, so consecutive creates often share a timestamp).
-                "SELECT * FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,),
+                f"SELECT * FROM jobs {where}ORDER BY created_at DESC, rowid DESC LIMIT ?", [*params, limit],
             ).fetchall()
             return [self._row_to_job(r) for r in rows]
 
@@ -196,5 +198,16 @@ class JobStore:
         return ResearchJob.model_validate(d)
 
 
-def get_job_store() -> JobStore:
-    return JobStore()
+def get_job_store():
+    """JOB_STORE_BACKEND: sqlite (default) | postgres (needs POSTGRES_DSN) — #6."""
+    import os
+    backend = os.environ.get("JOB_STORE_BACKEND", "sqlite")
+    if backend == "sqlite":
+        return JobStore()
+    if backend == "postgres":
+        dsn = os.environ.get("POSTGRES_DSN")
+        if not dsn:
+            raise RuntimeError("JOB_STORE_BACKEND=postgres requires POSTGRES_DSN to be set")
+        from app.adapters.pg_stores import PostgresJobStore
+        return PostgresJobStore(dsn)
+    raise NotImplementedError(f"JOB_STORE_BACKEND={backend} not supported")
