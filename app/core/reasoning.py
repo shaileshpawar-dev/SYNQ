@@ -83,22 +83,34 @@ def _template_fallback(fused: FusedKnowledge, requires_recommendation: bool) -> 
     recommendation = ""
     rationale = "No explicit recommendation requested; comparison only."
     if requires_recommendation and table:
-        # Real (if simple) ranking: most evidence + most independent sources wins,
-        # not a hardcoded favorite topic.
+        # #9: without a model this is a heuristic (most evidence, then most
+        # independent sources), and it is labelled as one. It is only given
+        # when the winning topic's (already relevance-filtered, #7) evidence
+        # comes from 2+ independent sources; otherwise it is withheld.
         best = max(
             table,
             key=lambda r: (int(r["evidence_count"]), len({e.source for e in fused.clusters[r["topic"]]})),
         )
-        recommendation = best["topic"]
-        rationale = (
-            f"Favored because it has the strongest evidence base retrieved this run "
-            f"({best['evidence_count']} items). {best['assessment']}"
-        )
+        n_sources = len({e.source for e in fused.clusters[best["topic"]]})
+        if n_sources >= 2:
+            recommendation = best["topic"]
+            rationale = (
+                f"{HEURISTIC_RECOMMENDATION_LABEL}: favored because it has the most evidence retrieved "
+                f"this run ({best['evidence_count']} items from {n_sources} sources). {best['assessment']}"
+            )
+        else:
+            rationale = (
+                "No recommendation: no model was available to judge, and the strongest topic's evidence "
+                "comes from a single source, which is too thin for even a heuristic pick."
+            )
 
     return ReasoningOutput(
         comparison_table=table, claims=claims, recommendation=recommendation,
         recommendation_rationale=rationale, model_used="template:deterministic",
     )
+
+
+HEURISTIC_RECOMMENDATION_LABEL = "Heuristic (most evidence), not a model judgement"
 
 
 def _sanitize_error(msg: str) -> str:

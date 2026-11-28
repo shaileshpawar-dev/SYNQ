@@ -107,7 +107,9 @@ def test_verification_rejects_unrelated_claims():
     result = verify(reasoning, fused)
     assert result.all_claims_supported is False
     assert len(result.unsupported_claims) > 0
-    assert "could not be grounded" in result.notes
+    # Phase 2 (#8): notes now name the method; the keyword check is a heuristic.
+    assert "share too few key terms" in result.notes
+    assert result.verification_method == "heuristic_keyword"
 
 
 def test_verification_accepts_well_grounded_claims():
@@ -136,7 +138,11 @@ def test_verification_accepts_well_grounded_claims():
     result = verify(reasoning, fused)
     assert result.all_claims_supported is True
     assert len(result.unsupported_claims) == 0
-    assert "All claims trace back" in result.notes
+    # Phase 2 (#8): the old note ("All claims trace back...") overstated a
+    # keyword-overlap check; it now says consistent (heuristic), not verified.
+    assert "consistent with the evidence (heuristic)" in result.notes
+    assert "not verified" in result.notes
+    assert result.verification_method == "heuristic_keyword"
 
 
 def test_verification_handles_empty_evidence_safely():

@@ -1148,6 +1148,18 @@ function writeErrorMessage(status, detail, action) {
   return null;
 }
 
+/* Verification labels (#8): only an LLM entailment check can say
+   "verified"; the keyword heuristic is "consistent with evidence". */
+function isVerified(v) {
+  return !!(v && v.all_claims_supported && v.verification_method === 'llm_entailment');
+}
+function verificationLabel(v, kind) {
+  const flagged = (v.unsupported_claims || []).length;
+  if (!v.all_claims_supported) return kind === 'chip' ? `${flagged} flagged` : `${flagged} Claim(s) Flagged`;
+  if (isVerified(v)) return kind === 'chip' ? 'Verified' : 'All Claims Verified';
+  return 'Consistent with evidence (heuristic)';
+}
+
 async function deleteRun(runId, queryText) {
   const ok = await confirmDialog({
     title: 'Delete research?',
@@ -1599,8 +1611,8 @@ function runSummaryCard(job, r) {
   chips.appendChild(statChip('grid', `Run ${shortId(job.run_id)}`));
   if (r.confidence != null) chips.appendChild(statChip('activity', `${r.confidence.toFixed(2)} confidence`));
   if (r.evidence) chips.appendChild(statChip('layers', `${r.evidence.length} evidence`));
-  if (r.verification) chips.appendChild(statChip(r.verification.all_claims_supported ? 'check-circle' : 'alert-triangle',
-    r.verification.all_claims_supported ? 'Verified' : `${(r.verification.unsupported_claims || []).length} flagged`));
+  if (r.verification) chips.appendChild(statChip(isVerified(r.verification) ? 'check-circle' : 'alert-triangle',
+    verificationLabel(r.verification, 'chip')));
   card.appendChild(chips);
   if (job.status === 'completed' && r.reasoning_model_used) {
     const inf = describeInference(r.reasoning_model_used);
@@ -1906,8 +1918,8 @@ function reportCard(r) {
   const stats = el('div', { class: 'run-stat-row', style: 'margin-bottom: var(--sp-4);' });
   if (r.confidence != null) stats.appendChild(statChip('activity', `${r.confidence.toFixed(2)} confidence`));
   if (r.evidence) stats.appendChild(statChip('layers', `${r.evidence.length} evidence items`));
-  if (r.verification) stats.appendChild(statChip(r.verification.all_claims_supported ? 'check-circle' : 'alert-triangle',
-    r.verification.all_claims_supported ? 'All claims verified' : `${(r.verification.unsupported_claims || []).length} claim(s) flagged`));
+  if (r.verification) stats.appendChild(statChip(isVerified(r.verification) ? 'check-circle' : 'alert-triangle',
+    verificationLabel(r.verification, 'stat')));
   if (stats.children.length) card.appendChild(stats);
   const body = el('div', { class: 'report-doc' });
   body.innerHTML = renderMarkdown(r.final_report_markdown);
@@ -1996,10 +2008,10 @@ function verificationCard(r) {
   const card = el('div', { class: 'card' });
   card.appendChild(el('div', { class: 'section-head' }, el('h2', { class: 'section-title' }, 'Claim Verification')));
   card.appendChild(el('div', { class: 'verification-hero' }, [
-    el('span', { class: `verification-hero-icon ${v.all_claims_supported ? 'ok' : 'warn'}` }, icon(v.all_claims_supported ? 'check-circle' : 'alert-triangle', 24)),
+    el('span', { class: `verification-hero-icon ${isVerified(v) ? 'ok' : 'warn'}` }, icon(isVerified(v) ? 'check-circle' : 'alert-triangle', 24)),
     el('div', {}, [
-      el('div', { class: 'headline', style: v.all_claims_supported ? 'color: var(--ok);' : 'color: var(--warn);' },
-        v.all_claims_supported ? 'All Claims Verified' : `${(v.unsupported_claims || []).length} Claim(s) Flagged`),
+      el('div', { class: 'headline', style: isVerified(v) ? 'color: var(--ok);' : 'color: var(--warn);' },
+        verificationLabel(v, 'headline')),
       el('div', { class: 'sub' }, v.notes),
     ]),
   ]));

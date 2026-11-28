@@ -158,7 +158,13 @@ def _build_result(state: PipelineState) -> dict:
     provider_error = state.reasoning.provider_error if state.reasoning else None
     llm_inference_succeeded = _llm_inference_succeeded(state)
 
-    grounding_verified = state.verification.all_claims_supported if state.verification else False
+    # #8: only a real LLM entailment check can verify grounding; the keyword
+    # heuristic is "consistent with evidence" at best.
+    verification_method = state.verification.verification_method if state.verification else None
+    grounding_verified = bool(
+        state.verification and state.verification.all_claims_supported
+        and verification_method == "llm_entailment"
+    )
     faithfulness = state.eval_scores.faithfulness if state.eval_scores else None
     citation_accuracy = state.eval_scores.citation_accuracy if state.eval_scores else None
 
@@ -175,6 +181,7 @@ def _build_result(state: PipelineState) -> dict:
         "llm_inference_succeeded": llm_inference_succeeded,
         "provider_error": provider_error,
         "grounding_verified": grounding_verified,
+        "verification_method": verification_method,
         "faithfulness": faithfulness,
         "citation_accuracy": citation_accuracy,
     }

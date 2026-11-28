@@ -134,6 +134,12 @@ class VerificationResult(BaseModel):
     all_claims_supported: bool
     unsupported_claims: list[str] = Field(default_factory=list)
     notes: str = ""
+    # #8: "llm_entailment" (a real model judged each claim against the
+    # evidence) or "heuristic_keyword" (token overlap only — consistent with
+    # the evidence at best, never "verified").
+    verification_method: str = "heuristic_keyword"
+    llm_error: str | None = None
+    partial_claims: list[str] = Field(default_factory=list)  # llm_entailment only
 
 
 class ReflectionResult(BaseModel):

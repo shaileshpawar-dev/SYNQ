@@ -246,8 +246,11 @@ node_reason = timed_node("reason")(node_reason)
 
 
 def node_verify(state: PipelineState) -> dict:
-    result = verification.verify(state.reasoning, state.fused_knowledge)
-    return {"verification": result}
+    llm = get_llm()
+    before = _call_log_len(llm)
+    result = verification.verify(state.reasoning, state.fused_knowledge, llm=llm)
+    llm_calls = _calls_in_range(llm, before, _call_log_len(llm), "verification")
+    return {"verification": result, "llm_calls": state.llm_calls + llm_calls}
 node_verify = timed_node("verify")(node_verify)
 
 

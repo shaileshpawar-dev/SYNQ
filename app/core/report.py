@@ -26,8 +26,13 @@ def build_report(run_id: str, query: str, verification_loops: int, fused: FusedK
         # #7: never fall back to unrelated items — say plainly there's nothing.
         lines.append("**No relevant evidence found.** None of the retrieved items were relevant enough "
                      "to this question to use, so no findings or recommendation are given.\n")
+    heuristic_pick = (reasoning.model_used or "").startswith("template:deterministic")
     if reasoning.recommendation:
-        lines.append(f"**Recommendation:** {reasoning.recommendation}\n")
+        if heuristic_pick:
+            lines.append(f"**Recommendation (heuristic — most evidence, not a model judgement):** "
+                         f"{reasoning.recommendation}\n")
+        else:
+            lines.append(f"**Recommendation:** {reasoning.recommendation}\n")
     lines.append(
         f"Evidence was gathered from {len(set(e.source for evs in fused.clusters.values() for e in evs))} "
         f"distinct source types across {sum(len(v) for v in fused.clusters.values())} individual pieces of "
@@ -75,7 +80,20 @@ def build_report(run_id: str, query: str, verification_loops: int, fused: FusedK
         lines.append("")
 
     lines.append("## Verification\n")
-    lines.append(f"- All claims grounded in evidence: **{verification.all_claims_supported}**")
+    if verification.verification_method == "llm_entailment":
+        lines.append("- Method: LLM entailment check (each claim judged against the evidence)")
+        lines.append(f"- All claims verified against the evidence: **{verification.all_claims_supported}**")
+        if verification.partial_claims:
+            lines.append("- Only partially supported:")
+            for c in verification.partial_claims:
+                lines.append(f"  - {c}")
+    else:
+        lines.append("- Method: heuristic keyword overlap — no model checked these claims, so they are "
+                     "**not verified**")
+        lines.append("- Claims consistent with evidence (heuristic): "
+                     f"**{'yes' if verification.all_claims_supported else 'no'}**")
+        if verification.llm_error:
+            lines.append(f"- LLM entailment check failed, heuristic used instead: {verification.llm_error}")
     if verification.unsupported_claims:
         lines.append("- Unsupported claims flagged:")
         for c in verification.unsupported_claims:
