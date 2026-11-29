@@ -22,7 +22,10 @@ def _isolated_data_dir(tmp_path, monkeypatch):
 def test_intent_analyzer_detects_comparison():
     intent = analyze("Compare vector memory vs graph memory, which is better?")
     assert intent.primary_type == IntentType.COMPARISON
-    assert intent.requires_recommendation is False  # "better" isn't a recommendation trigger word
+    # Phase 2b item 3: "X vs Y" now counts as asking for a choice (it was
+    # False before). "better" on its own is still not a trigger word.
+    assert intent.requires_recommendation is True
+    assert analyze("Is vector memory getting better?").requires_recommendation is False
     assert 0 < intent.confidence <= 0.95
 
 

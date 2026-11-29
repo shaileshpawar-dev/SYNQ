@@ -5,10 +5,24 @@ from __future__ import annotations
 from app.core.models import FusedKnowledge, ReasoningOutput, ReflectionResult
 
 
+def _no_recommendation_gap(reasoning: ReasoningOutput, citation_count: int, requested: bool) -> str:
+    """Why there is no recommendation: nobody asked, or it was withheld."""
+    if not requested:
+        return "No recommendation was requested."
+    if citation_count == 0:
+        reason = "no relevant evidence was found"
+    elif reasoning.model_used.startswith("template:deterministic"):
+        reason = "no real model was available, and there aren't enough independent sources for a heuristic pick"
+    else:
+        reason = "the model did not give one"
+    return f"A recommendation was requested but withheld: {reason}."
+
+
 def reflect(reasoning: ReasoningOutput, fused: FusedKnowledge, verification_passed: bool,
-            unverified_claims: int = 0) -> ReflectionResult:
+            unverified_claims: int = 0, recommendation_requested: bool = False) -> ReflectionResult:
     improvements = []
     gaps = []
+    citation_count = sum(len(v) for v in fused.clusters.values())
 
     # #25: a failed verification is a gap, never silently ignored.
     if not verification_passed:
@@ -21,7 +35,10 @@ def reflect(reasoning: ReasoningOutput, fused: FusedKnowledge, verification_pass
         improvements.append("Comparison table covers a sufficiently broad set of topics.")
 
     if not fused.agreements:
-        gaps.append("No cross-source agreement found — recommendation rests on fewer independent sources than ideal.")
+        # Only a caveat on a recommendation that was actually made.
+        if reasoning.recommendation:
+            gaps.append("No cross-source agreement found — recommendation rests on fewer independent "
+                        "sources than ideal.")
     else:
         improvements.append(f"Cross-source agreement found on {len(fused.agreements)} point(s), strengthening confidence.")
 
@@ -29,9 +46,8 @@ def reflect(reasoning: ReasoningOutput, fused: FusedKnowledge, verification_pass
         improvements.append("Identified and explicitly reconciled a contradiction rather than silently picking a side.")
 
     if not reasoning.recommendation:
-        gaps.append("No recommendation was requested/produced (comparison-only mode).")
+        gaps.append(_no_recommendation_gap(reasoning, citation_count, recommendation_requested))
 
-    citation_count = sum(len(v) for v in fused.clusters.values())
     if citation_count < 4:
         gaps.append("Fewer than 4 distinct pieces of evidence retrieved overall — treat conclusions as preliminary.")
     else:
