@@ -6,12 +6,26 @@ below RELEVANCE_MIN_SCORE are dropped. Without this, the built-in
 agent-memory seed corpus answered every question (a sourdough-baking
 question was recommended "Memory / Long Term").
 
-  - Lexical score in [0, 1]: the mean of
+  - Term gate (phase 2b). Query terms are split into *generic* words
+    (GENERIC_TERMS: latency, cost, store, team, ...) and *specific* ones
+    (everything else: product names, technical nouns). When the question
+    has any specific term, an item must match at least one of them;
+    generic matches never stand in for it. When the question is made only
+    of generic words, one match is enough for live sources, but items from
+    the built-in corpus (SEED_SOURCES) need two distinct matches.
+  - Lexical score in [0, 1] for items that pass the gate (0 otherwise):
+    the mean of
       * TF-IDF cosine similarity between the query and the evidence text
         (claim + source detail), fitted on just this query's items, and
-      * keyword coverage: the share of the query's content terms that
-        appear in the evidence text (prefix match, so "databases" ~
-        "database").
+      * weighted coverage: the share of the query's terms found in the
+        text, where a generic term counts GENERIC_WEIGHT of a specific one.
+    Terms are compared as light stems (plurals, -ing/-ed), with hyphenated
+    words split. GraphRAG's "(graph path via '<word>' ...)" provenance is
+    ignored because it only quotes the question back.
+
+    Known limit: this is word matching. A word that is specific in general
+    but has another meaning in the seed corpus ("memory", "agent") still
+    matches; only the LLM check below can tell those apart.
   - When a real LLM is active, one batched LLM check then runs over the
     items that passed (JSON verdict + reason per evidence id). On any LLM
     error the lexical result is kept and the error is recorded.
@@ -33,12 +47,17 @@ from app.core.models import AgentResult, Evidence
 
 logger = logging.getLogger(__name__)
 
-# Chosen from a probe of the seed corpus (recorded in the Phase 2 report)
-# and pinned by tests/test_relevance.py: every seed item scored 0.0 for
-# the sourdough and Kubernetes-vs-Nomad questions; for "How should an AI
-# agent manage long-term memory?" the clearly on-topic items scored
-# 0.26-0.48 and loosely related ones 0.13-0.14.
+# Re-derived in phase 2b from the questions in
+# tests/test_relevance_paraphrases.py. The term gate alone scores every
+# off-topic item 0.0, so this only trades on-topic recall: at 0.15 each
+# agent-memory question keeps at least 8 seed items, at 0.20 as few as 4.
 DEFAULT_MIN_SCORE = 0.15
+GENERIC_WEIGHT = 0.25
+
+# Sources whose content is the built-in agent-memory corpus. GraphRAG
+# traverses that same corpus, so its evidence is seed evidence too.
+SEED_SOURCES = {"curated_paper_corpus", "internal_doc", "benchmark", "graph_traversal"}
+_GRAPH_PATH = re.compile(r"\s*\(graph path via .*\)\s*$")
 
 _QUERY_STOPWORDS = {
     "the", "a", "an", "is", "are", "of", "for", "and", "to", "in", "on", "by", "with",
@@ -48,8 +67,28 @@ _QUERY_STOPWORDS = {
     "compare", "comparison", "between", "recommend", "recommendation", "choose", "pick",
     "give", "me", "my", "our", "we", "you", "your", "i", "about", "explain", "tell",
     "good", "better", "make", "get", "into", "most", "more", "some", "any", "there",
+    # filler (phase 2b)
+    "one", "two", "three", "four", "five", "first", "second", "thing", "things", "option",
+    "options", "like", "need", "needs", "want", "wants", "really", "very", "just", "also",
+    "much", "many", "few", "such", "each", "other", "another", "these", "those", "them",
+    "they", "their", "has", "have", "had", "was", "were", "been", "will", "may", "might",
+    "must", "please", "help", "know", "think", "now", "then", "over", "out", "only", "own",
+    "compared", "comparing", "without", "within", "while", "pros", "cons", "rather", "instead",
 }
-_PREFIX = 5  # characters compared for coverage matching ("databases" ~ "database")
+
+# Common words that say little about a question's topic. Matched on stems.
+GENERIC_TERMS = {
+    "latency", "performance", "performant", "speed", "fast", "faster", "fastest", "slow", "slower",
+    "cost", "cheap", "cheaper", "cheapest", "expensive", "price", "system", "data", "database",
+    "store", "storage", "query", "read", "write", "run", "operate", "work", "build", "add", "update",
+    "time", "long", "short", "term", "small", "large", "big", "simple", "simpler", "easy", "hard",
+    "high", "low", "new", "old", "recent", "current", "typical", "typically", "common", "popular",
+    "team", "company", "startup", "business", "product", "project", "user", "people", "home",
+    "approach", "method", "technique", "strategy", "type", "kind", "example", "case", "support",
+    "problem", "issue", "solution", "feature", "benefit", "risk", "tool", "software", "service",
+    "app", "application", "technology", "open", "source", "full", "scale", "quality", "model",
+    "reduce", "improve", "increase", "decrease", "optimize", "avoid", "handle", "manage",
+}
 
 
 def min_score() -> float:
@@ -66,33 +105,68 @@ def content_terms(text: str) -> list[str]:
     return [w for w in words if w not in _QUERY_STOPWORDS and len(w) > 2]
 
 
+def _stem(word: str) -> str:
+    """Light suffix stripping, so "memories" ~ "memory" and "stored" ~
+    "store". Unlike the old 5-letter prefix match, "internal" does not
+    match "international", nor "long-term" "long-distance"."""
+    if len(word) > 4 and word.endswith("ies"):
+        word = word[:-3] + "y"
+    elif len(word) > 4 and word.endswith(("ches", "shes", "sses", "xes")):
+        word = word[:-2]
+    elif len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        word = word[:-1]
+    for suffix in ("ing", "ed"):
+        if len(word) > len(suffix) + 3 and word.endswith(suffix):
+            word = word[:-len(suffix)]
+            break
+    return word[:-1] if len(word) > 3 and word.endswith("e") else word
+
+
+def _match_terms(text: str) -> list[str]:
+    """Stemmed content words used for matching, with hyphenated words split."""
+    return [_stem(w) for w in content_terms((text or "").replace("-", " ")) if not w.isdigit()]
+
+
+_GENERIC_STEMS = {_stem(w) for w in GENERIC_TERMS}
+
+
 def _evidence_text(ev: Evidence) -> str:
-    return f"{ev.claim} {ev.source_detail or ''}"
+    detail = ev.source_detail or ""
+    if ev.source == "graph_traversal":
+        detail = _GRAPH_PATH.sub("", detail)
+    return f"{ev.claim} {detail}"
 
 
-def _coverage(q_terms: list[str], text: str) -> float:
-    if not q_terms:
-        return 0.0
-    stems = {w[:_PREFIX] for w in content_terms(text)}
-    hits = sum(1 for t in set(q_terms) if t[:_PREFIX] in stems)
-    return hits / len(set(q_terms))
+def _passes_gate(q_terms: set[str], matched: set[str], source: str) -> bool:
+    if q_terms - _GENERIC_STEMS:
+        return bool(matched - _GENERIC_STEMS)
+    return len(matched) >= (2 if source in SEED_SOURCES else 1)
+
+
+def _weight(terms: set[str]) -> float:
+    return sum(GENERIC_WEIGHT if t in _GENERIC_STEMS else 1.0 for t in terms)
 
 
 def score_many(query: str, evidence: list[Evidence]) -> list[float]:
     if not evidence:
         return []
-    q_terms = content_terms(query)
+    q_terms = set(_match_terms(query))
     if not q_terms:
         return [0.0] * len(evidence)
     texts = [_evidence_text(e) for e in evidence]
-    try:
-        vec = TfidfVectorizer(stop_words=sorted(_QUERY_STOPWORDS), sublinear_tf=True)
-        matrix = vec.fit_transform([query] + texts)
-        cosines = (matrix[1:] @ matrix[0].T).toarray().ravel().tolist()
-    except ValueError:  # empty vocabulary
-        cosines = [0.0] * len(texts)
-    return [round(min(1.0, max(0.0, 0.5 * c + 0.5 * _coverage(q_terms, t))), 4)
-            for c, t in zip(cosines, texts)]
+    # q_terms is non-empty, so the fitted vocabulary is never empty.
+    matrix = TfidfVectorizer(analyzer=_match_terms, sublinear_tf=True).fit_transform([query] + texts)
+    cosines = (matrix[1:] @ matrix[0].T).toarray().ravel().tolist()
+
+    scores = []
+    for ev, text, cosine in zip(evidence, texts, cosines):
+        matched = q_terms & set(_match_terms(text))
+        if not _passes_gate(q_terms, matched, ev.source):
+            scores.append(0.0)
+            continue
+        coverage = _weight(matched) / _weight(q_terms)
+        scores.append(round(min(1.0, max(0.0, 0.5 * cosine + 0.5 * coverage)), 4))
+    return scores
 
 
 def score(query: str, evidence: Evidence) -> float:
