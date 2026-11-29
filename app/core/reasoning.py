@@ -83,22 +83,43 @@ def _template_fallback(fused: FusedKnowledge, requires_recommendation: bool) -> 
     recommendation = ""
     rationale = "No explicit recommendation requested; comparison only."
     if requires_recommendation and table:
-        # Real (if simple) ranking: most evidence + most independent sources wins,
-        # not a hardcoded favorite topic.
+        # #9: without a model this is a heuristic (most evidence, then most
+        # independent sources), and it is labelled as one. It is only given
+        # when the winning topic's (already relevance-filtered, #7) evidence
+        # comes from 2+ independent sources; otherwise it is withheld.
         best = max(
             table,
             key=lambda r: (int(r["evidence_count"]), len({e.source for e in fused.clusters[r["topic"]]})),
         )
-        recommendation = best["topic"]
-        rationale = (
-            f"Favored because it has the strongest evidence base retrieved this run "
-            f"({best['evidence_count']} items). {best['assessment']}"
-        )
+        # "computed" evidence is arithmetic on the question's own numbers,
+        # not an independent source.
+        n_sources = len({e.source for e in fused.clusters[best["topic"]] if e.source != "computed"})
+        if n_sources >= 2:
+            recommendation = best["topic"]
+            rationale = (
+                f"{HEURISTIC_RECOMMENDATION_LABEL}: favored because it has the most evidence retrieved "
+                f"this run ({best['evidence_count']} items from {n_sources} sources). {best['assessment']}"
+            )
+        else:
+            rationale = (
+                "No recommendation: no model was available to judge, and the strongest topic's evidence "
+                "comes from a single source, which is too thin for even a heuristic pick."
+            )
 
     return ReasoningOutput(
         comparison_table=table, claims=claims, recommendation=recommendation,
         recommendation_rationale=rationale, model_used="template:deterministic",
     )
+
+
+HEURISTIC_RECOMMENDATION_LABEL = "Heuristic (most evidence), not a model judgement"
+
+
+def _sanitize_error(msg: str) -> str:
+    # Redact query params like key=... or api_key=... or Authorization headers
+    msg = re.sub(r"(key|api_key|token|auth)=([a-zA-Z0-9_\-]+)", r"\1=REDACTED", msg, flags=re.IGNORECASE)
+    msg = re.sub(r"(Bearer\s+)[a-zA-Z0-9_\-\.]+", r"\1REDACTED", msg, flags=re.IGNORECASE)
+    return msg
 
 
 def reason(fused: FusedKnowledge, requires_recommendation: bool, llm: LLM) -> ReasoningOutput:
@@ -141,9 +162,13 @@ def reason(fused: FusedKnowledge, requires_recommendation: bool, llm: LLM) -> Re
         # (confirmed the hard way: `docker logs` showed only the generic
         # fallback string, zero diagnostic detail, for a real Gemini 404
         # this exact bare except previously swallowed silently).
+        err_type = type(e).__name__
+        err_detail = _sanitize_error(str(e))
+        provider_err = f"{err_type}: {err_detail}"
         logging.getLogger(__name__).warning(
-            "reasoning LLM call failed for %s: %s: %s", llm.name, type(e).__name__, e,
+            "reasoning LLM call failed for %s: %s", llm.name, provider_err,
         )
         fallback = _template_fallback(fused, requires_recommendation)
         fallback.model_used = f"template:deterministic (llm call to {llm.name} failed)"
+        fallback.provider_error = provider_err
         return fallback

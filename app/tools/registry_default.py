@@ -17,7 +17,6 @@ from app.tools.calculator import CalculatorTool
 from app.tools.github_search import GitHubSearchTool
 from app.tools.graph_search import GraphSearchTool
 from app.tools.memory_search import MemorySearchTool
-from app.tools.python_exec import PythonExecuteTool
 from app.tools.registry import ToolRegistry
 from app.tools.sql_exec import SQLExecuteTool
 from app.tools.vector_search import DocumentationSearchTool, VectorSearchTool
@@ -34,6 +33,10 @@ def build_default_registry(retriever: HybridRetriever, graph: GraphStore, memory
     registry.register(ArxivSearchTool())
     registry.register(WebSearchTool())
     registry.register(CalculatorTool())
-    registry.register(PythonExecuteTool())
+    # python_execute (app/tools/python_exec.py) is deliberately NOT
+    # registered (review item #21): its language-level checks were shown
+    # to be bypassable (allowlisted modules re-export `sys`; generator
+    # frames reach the runner's globals), and no agent uses it. Re-register
+    # it only behind a real OS-level sandbox (container/seccomp/no network).
     registry.register(SQLExecuteTool())
     return registry

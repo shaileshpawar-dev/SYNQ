@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.core.models import JobStatus, ResearchJob
@@ -31,6 +31,20 @@ from app.core.models import JobStatus, ResearchJob
 # in which case progress is clamped to never move backwards.
 _STAGE_ORDER = ["intent", "plan", "run_agents", "fuse", "reason", "verify",
                 "bump_loop", "reflect", "memory", "report"]
+
+
+STALE_JOB_ERROR = "interrupted by server restart"
+DEFAULT_STALE_JOB_MINUTES = 30
+
+
+def stale_job_minutes() -> float:
+    import os
+    raw = (os.environ.get("STALE_JOB_MINUTES") or "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_STALE_JOB_MINUTES
+        return value if value > 0 else DEFAULT_STALE_JOB_MINUTES
+    except ValueError:
+        return DEFAULT_STALE_JOB_MINUTES
 
 
 def _now() -> str:
@@ -43,8 +57,11 @@ class JobStore:
         self._db_path = db_path
         self._init_schema()
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._db_path, timeout=30.0)
+
     def _init_schema(self) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS jobs (
@@ -66,7 +83,7 @@ class JobStore:
 
     def create(self, run_id: str, query: str, user_id: str) -> ResearchJob:
         job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=JobStatus.QUEUED)
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
@@ -76,7 +93,7 @@ class JobStore:
         return job
 
     def mark_running(self, run_id: str) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "UPDATE jobs SET status = ?, started_at = ? WHERE run_id = ?",
                 (JobStatus.RUNNING.value, _now(), run_id),
@@ -88,7 +105,7 @@ class JobStore:
             progress = min((_STAGE_ORDER.index(stage) + 1) / len(_STAGE_ORDER), 1.0)
         except ValueError:
             progress = 0.0
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             # Never let progress move backwards (a verification retry can
             # revisit run_agents/bump_loop after already reaching a later stage).
             row = conn.execute("SELECT progress FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
@@ -99,16 +116,16 @@ class JobStore:
             )
             conn.commit()
 
-    def mark_completed(self, run_id: str, result: dict) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+    def mark_completed(self, run_id: str, result: dict, error: str | None = None) -> None:
+        with closing(self._connect()) as conn:
             conn.execute(
-                "UPDATE jobs SET status = ?, completed_at = ?, progress = 1.0, result_json = ? WHERE run_id = ?",
-                (JobStatus.COMPLETED.value, _now(), json.dumps(result), run_id),
+                "UPDATE jobs SET status = ?, completed_at = ?, progress = 1.0, result_json = ?, error = ? WHERE run_id = ?",
+                (JobStatus.COMPLETED.value, _now(), json.dumps(result), error, run_id),
             )
             conn.commit()
 
     def mark_failed(self, run_id: str, error: str) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "UPDATE jobs SET status = ?, completed_at = ?, error = ? WHERE run_id = ?",
                 (JobStatus.FAILED.value, _now(), error, run_id),
@@ -116,7 +133,7 @@ class JobStore:
             conn.commit()
 
     def get(self, run_id: str) -> ResearchJob | None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
             if not row:
@@ -127,16 +144,50 @@ class JobStore:
         """Removes exactly one run by id. Returns whether a row was
         actually deleted, so the API layer can 404 on an unknown id
         rather than silently succeeding."""
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             cur = conn.execute("DELETE FROM jobs WHERE run_id = ?", (run_id,))
             conn.commit()
             return cur.rowcount > 0
 
-    def list_recent(self, limit: int = 20) -> list[ResearchJob]:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+    def count_active(self, max_age_minutes: float | None = None) -> int:
+        """Number of runs currently queued or running (the concurrency cap).
+        With max_age_minutes, rows created longer ago than that are ignored,
+        so runs stranded by a crash or redeploy (never marked failed until
+        #28's startup recovery exists) can't hold slots forever."""
+        sql = "SELECT COUNT(*) FROM jobs WHERE status IN (?, ?)"
+        params: list = [JobStatus.QUEUED.value, JobStatus.RUNNING.value]
+        if max_age_minutes is not None:
+            cutoff = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
+            sql += " AND created_at >= ?"
+            params.append(cutoff.isoformat())
+        with closing(self._connect()) as conn:
+            row = conn.execute(sql, params).fetchone()
+            return int(row[0]) if row else 0
+
+    def recover_stale(self, older_than_minutes: float) -> int:
+        """#28: marks queued/running jobs created more than
+        `older_than_minutes` ago as failed — they were interrupted by a
+        server restart and nothing will ever finish them. Returns the count."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)).isoformat()
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET status = ?, completed_at = ?, error = ? "
+                "WHERE status IN (?, ?) AND created_at < ?",
+                (JobStatus.FAILED.value, _now(), STALE_JOB_ERROR,
+                 JobStatus.QUEUED.value, JobStatus.RUNNING.value, cutoff),
+            )
+            conn.commit()
+            return cur.rowcount
+
+    def list_recent(self, limit: int = 20, user_id: str | None = None) -> list[ResearchJob]:
+        """Newest first; with user_id, only that caller's runs (#15)."""
+        where, params = ("WHERE user_id = ? ", [user_id]) if user_id is not None else ("", [])
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,),
+                # rowid breaks created_at ties (Windows' clock resolution is
+                # ~15 ms, so consecutive creates often share a timestamp).
+                f"SELECT * FROM jobs {where}ORDER BY created_at DESC, rowid DESC LIMIT ?", [*params, limit],
             ).fetchall()
             return [self._row_to_job(r) for r in rows]
 
@@ -147,5 +198,16 @@ class JobStore:
         return ResearchJob.model_validate(d)
 
 
-def get_job_store() -> JobStore:
-    return JobStore()
+def get_job_store():
+    """JOB_STORE_BACKEND: sqlite (default) | postgres (needs POSTGRES_DSN) — #6."""
+    import os
+    backend = os.environ.get("JOB_STORE_BACKEND", "sqlite")
+    if backend == "sqlite":
+        return JobStore()
+    if backend == "postgres":
+        dsn = os.environ.get("POSTGRES_DSN")
+        if not dsn:
+            raise RuntimeError("JOB_STORE_BACKEND=postgres requires POSTGRES_DSN to be set")
+        from app.adapters.pg_stores import PostgresJobStore
+        return PostgresJobStore(dsn)
+    raise NotImplementedError(f"JOB_STORE_BACKEND={backend} not supported")

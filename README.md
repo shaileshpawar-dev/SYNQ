@@ -25,7 +25,7 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [208 tests passing](#verified-locally), 2 skipped, [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [538 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
 
 ## Quickstart (Docker Compose, verified)
 
@@ -36,6 +36,7 @@ the stack locally, not an illustrative example.
 cp .env.example .env
 # edit .env: set LLM_BACKEND=gemini and GEMINI_API_KEY=your-real-key
 # (or leave LLM_BACKEND=anthropic and set ANTHROPIC_API_KEY instead)
+# and set SYNQ_API_KEYS / SYNQ_ADMIN_API_KEY (write routes fail closed without them)
 
 docker compose up --build
 # starts three services: app (port 8000), postgres/pgvector (5432), neo4j (7474/7687)
@@ -44,12 +45,13 @@ curl localhost:8000/health
 # {"status": "ok", "active_llm": "gemini:gemini-3.6-flash"}
 
 curl -X POST localhost:8000/research -H 'content-type: application/json' \
+  -H 'X-API-Key: <one of your SYNQ_API_KEYS>' \
   -d '{"query": "Compare vector databases, knowledge graphs, and relational stores for RAG, and recommend one"}'
 # returns {"run_id": "...", "status": "queued", ...} in well under a second —
 # the pipeline itself runs in the background
 
-curl localhost:8000/research/<run_id>/status   # poll until status=completed
-curl localhost:8000/research/<run_id>/report   # final markdown report
+curl -H 'X-API-Key: <your key>' localhost:8000/research/<run_id>/status   # poll until status=completed
+curl -H 'X-API-Key: <your key>' localhost:8000/research/<run_id>/report   # final markdown report
 open http://localhost:8000/dashboard           # live run inspector
 ```
 
@@ -76,11 +78,13 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests/ -v` — **208 passed, 2 skipped** (the 2 skip
-only on this Windows/Python 3.13 dev machine, where the embedded-
-Postgres test dependency has no wheel; see ["Dev environment
-notes"](#dev-environment-notes)). No external services required
-either way. Lint: `ruff check app tests` — clean.
+Run tests: `pytest tests -q -rs` — **538 passed, 0 skipped** on Python
+3.12 (CI's version; on Python 3.13 the embedded-Postgres tests skip
+because `pgserver` has no wheel there — see ["Dev environment
+notes"](#dev-environment-notes)). The suite is hermetic:
+`tests/conftest.py` clears provider credentials, pins the stub LLM and
+blocks outbound network, so it never reads your `.env` or makes a paid
+call. Lint: `ruff check app tests` — clean.
 
 ## Try it yourself
 
@@ -128,19 +132,27 @@ GET /stats                        → cross-run aggregates: completion rate, ver
 Concretely (see the [Quickstart](#quickstart-docker-compose-verified)
 above for the Docker Compose version of the same sequence):
 
+Write routes need an API key (see ["API keys and rate
+limits"](#api-keys-and-rate-limits)); read routes are public. For a
+local run, either set keys or use `SYNQ_AUTH_DISABLED=1` (development
+only):
+
 ```bash
+export SYNQ_API_KEYS=dev:dev-user-key SYNQ_ADMIN_API_KEY=dev-admin-key
 uvicorn app.api.main:app --reload
 
 curl -X POST localhost:8000/research -H 'content-type: application/json' \
+  -H 'X-API-Key: dev-user-key' \
   -d '{"query": "Compare vector databases, knowledge graphs, and relational stores for RAG, and recommend one"}'
 # {"run_id": "a1b2c3d4e5", "status": "queued", ...}
 
-curl localhost:8000/research/a1b2c3d4e5/status     # poll until "completed"
-curl localhost:8000/research/a1b2c3d4e5/report
-curl localhost:8000/research/a1b2c3d4e5/evidence
-curl localhost:8000/research/a1b2c3d4e5/metrics
-curl localhost:8000/research/a1b2c3d4e5/trace
-curl localhost:8000/stats
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/status     # poll until "completed"
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/report
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/evidence
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/metrics
+curl -H 'X-API-Key: dev-user-key' localhost:8000/research/a1b2c3d4e5/trace
+curl -H 'X-API-Key: dev-user-key' localhost:8000/stats
+curl -X DELETE localhost:8000/research/a1b2c3d4e5 -H 'X-API-Key: dev-admin-key'   # admin key only
 ```
 
 `/research/{run_id}` (no suffix) also returns the complete pipeline
@@ -219,9 +231,9 @@ flowchart TD
 ```
 
 Every agent above calls a typed `Tool` through `ToolRegistry.execute()`
-(no agent embeds HTTP/search/exec logic directly); `calculator`,
-`python_execute`, and `sql_execute` are also registered and callable
-the same way. Every node's timing is captured
+(no agent embeds HTTP/search/exec logic directly); `calculator` and
+`sql_execute` are also registered and callable the same way
+(`python_execute` is not registered — see [Security](#security)). Every node's timing is captured
 (`node_timings_ms`), every LLM call is logged
 (`PipelineState.llm_calls`, cumulative — see ["Cumulative LLM usage
 accounting"](#performance-optimization)), and every tool call is traced
@@ -282,7 +294,7 @@ and-unit-tested-only.
 | Cumulative LLM usage accounting (`llm_calls`, cost/tokens across every call in a run) | ✅ Real, tested — previously only the *last* LLM call's usage was tracked; fixed and regression-tested |
 | Observability (per-node timings, agent/tool call outcomes, reasoning strategy, context-selection stats, persisted trace, dashboard) | ✅ Real, tested |
 | Tool registry (10 tools) | ✅ Real, tested — `app/tools/`. Every call is traced regardless of outcome, with secrets redacted |
-| `python_execute` sandbox | ✅ Real — subprocess-isolated, AST import-allowlist, dunder-access rejection, killable timeout; re-verified against 16 known restricted-exec escape patterns |
+| `python_execute` sandbox | ⚠️ Unregistered — subprocess-isolated with language-level checks only, which were shown to be escapable (review #21); known escapes now blocked, but not used by any run until an OS-level sandbox exists |
 | `sql_execute` | ✅ Real — read-only by default with explicit trusted-write opt-in, real query timeout |
 | ArxivAgent (live arXiv search) | ✅ Live-verified — real papers returned for a live query |
 | GitHubAgent (live GitHub search) | ⚠️ Live calls work, but unauthenticated `api.github.com` has a low rate limit — degrades gracefully to "no results" rather than failing the run |
@@ -408,6 +420,55 @@ anywhere in the account and no `NEO4J_URI` wired up. The first real
 `"networkx"`, exactly matching the pattern the other backends already
 used — the bug was the inconsistency, not the choice of backend.
 
+### Deploying from CI
+
+The manual deploy jobs in `.github/workflows/ci.yml` can't see your local
+`terraform.tfvars`. They pass **every** variable in `infra/main.tf`,
+because one left out would put production back on its default (for
+example SQLite instead of Postgres). There are no fallbacks: if a
+required setting is empty, the `plan` job stops before it touches AWS
+and names what's missing. Set these to match what production runs today:
+
+| Setting | Kind | Holds |
+| --- | --- | --- |
+| `AWS_ROLE_ARN` | secret | Role the jobs assume through OIDC |
+| `ECR_REPOSITORY` | secret | Full repository URI; the plan adds the image digest to make `container_image` |
+| `TFPLAN_PASSPHRASE` | secret | Encrypts the saved plan |
+| `TF_VAR_vpc_id` | secret | VPC id |
+| `TF_VAR_vpc_subnet_ids` | secret | JSON list, e.g. `["subnet-a","subnet-b"]` |
+| `TF_VAR_db_subnet_group_subnet_ids` | secret | JSON list |
+| `TF_VAR_anthropic_api_key` | secret | Anthropic key |
+| `TF_VAR_synq_api_keys` | secret | Named user keys (`name:key,...`) |
+| `TF_VAR_synq_admin_api_key` | secret | Admin key |
+| `TF_VAR_rds_master_password` | secret | The real RDS password |
+| `TF_VAR_gemini_api_key` | secret, optional | Required when `llm_backend` is `gemini` |
+| `TF_VAR_postgres_dsn` | secret, optional | Overrides the generated `postgres_dsn` |
+| `TF_VAR_llm_backend` | variable | `anthropic`, `gemini` or `bedrock` |
+| `TF_VAR_gemini_model` | variable | e.g. `gemini-3.6-flash` |
+| `TF_VAR_vector_store_backend` | variable | `faiss` or `pgvector` |
+| `TF_VAR_memory_store_backend` | variable | `sqlite` or `postgres` |
+| `TF_VAR_graph_store_backend` | variable | `networkx` |
+| `TF_VAR_job_store_backend` | variable | `sqlite` or `postgres` |
+| `TF_VAR_trace_store_backend` | variable | `sqlite` or `postgres` |
+| `TF_VAR_min_capacity` | variable | Minimum ECS tasks (Terraform default 1) |
+| `TF_VAR_max_capacity` | variable | Maximum ECS tasks (Terraform default 4) |
+| `TF_VAR_domain_name` | variable, optional | HTTPS domain. **If production uses one, leaving `domain_name` blank removes HTTPS** |
+| `TF_VAR_route53_zone_id` | variable, optional | Required when `domain_name` is set |
+
+A blank optional setting can't be told apart from a forgotten one, so
+check the plan for those before you approve it.
+
+- Put the variables on a GitHub environment named `production-plan`, with
+  **no** required reviewers. Environment variables only reach jobs that
+  name that environment.
+- Create a second environment, `production`, **with** required reviewers.
+  It gates the `apply` job, after you've read the plan.
+- A job that names an environment has the OIDC subject
+  `repo:<owner>/<repo>:environment:<name>`. The AWS role's trust policy
+  must allow both environments, plus the branch subject that
+  `build-push` uses.
+- The jobs refuse to run until `infra/backend.tf` exists (remote state).
+
 ### Bedrock: correctly wired, blocked by account-level access
 
 Getting live Claude-via-Bedrock inference working on this deployment
@@ -457,6 +518,53 @@ fakes"](#why-some-things-are-stubs-not-fakes).
 
 ## Security
 
+### API keys and rate limits
+
+Every run route is protected ([`app/api/security.py`](app/api/security.py)):
+`POST /research`, `GET /research/{id}` and its `/status`, `/report`,
+`/evidence`, `/metrics`, `/trace`, plus `/runs` and `/stats`. Only `/health`
+and `/dashboard` stay public. Clients send the key in the `X-API-Key`
+header. **Keys are named** (`SYNQ_API_KEYS="alice:key1,bob:key2"`): the
+name is the caller's `user_id` (any `user_id` in the request body is
+ignored) and each user sees only their own runs — another user's run is a
+`404`. The admin key sees every run, may set `user_id` explicitly, and is
+the only key that can delete. *Breaking change in Phase 2:* run reads
+were public before. The
+dashboard has an **API key** field on the Research page; the key is kept
+only in that browser tab's `sessionStorage` and is never embedded in the
+page.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SYNQ_API_KEYS` | — | Comma-separated named user keys (`name:key`); may start research and read their own runs |
+| `SYNQ_ADMIN_API_KEY` | — | Admin key; sees every run and may delete research |
+| `SYNQ_AUTH_DISABLED` | `0` | `1` turns auth off for local development (logs a warning) |
+| `SYNQ_RATE_LIMIT` | `5/600` | Run creations allowed per client IP per window (`<count>/<seconds>`) |
+| `MAX_CONCURRENT_JOBS` | `3` | Queued + running runs allowed at once |
+
+- **Fails closed.** With no key configured, write routes return `503
+  auth not configured` (unless `SYNQ_AUTH_DISABLED=1`). A missing key is
+  `401`; a wrong key, or a user key on `DELETE`, is `403`. Keys are
+  compared with `hmac.compare_digest` and are never logged.
+- **Rate limit.** A sliding window per client IP, where the IP is the
+  rightmost `X-Forwarded-For` entry (the one the ALB appends — left-hand
+  entries are client-controlled and ignored). Over the limit: `429` with
+  `Retry-After`. Over `MAX_CONCURRENT_JOBS`: `429`. Both are enforced in
+  memory per app process, so with several ECS tasks each task has its own
+  window.
+  Trusting the rightmost entry is correct only behind the ALB (the ECS
+  security group admits traffic from the ALB only). If the app is reached
+  directly (e.g. Compose on port 8000), a client can set that header and
+  dodge the limit; if a CDN is ever put in front of the ALB, every client
+  would share one bucket. Queued/running rows older than 30 minutes don't
+  count toward the cap, so runs stranded by a crash can't lock it.
+- `/runs` and `/stats` accept `limit` between 1 and 100 (`422` otherwise).
+- In AWS, the keys come from Secrets Manager (`airw/synq-api-keys`,
+  `airw/synq-admin-api-key`), set from the sensitive Terraform variables
+  `synq_api_keys` / `synq_admin_api_key`.
+
+### Findings and fixes
+
 - **Stored XSS, fixed**: the dashboard's runs-list previously rendered
   the user-supplied `query` unescaped into `innerHTML`, and the
   dashboard polls `/runs` every 5 seconds automatically — a malicious
@@ -464,15 +572,18 @@ fakes"](#why-some-things-are-stubs-not-fakes).
   open. Fixed with a consistent `esc()` helper used on every piece of
   user- or externally-sourced text rendered into the DOM, with a
   regression test.
-- **Sandbox validation**: `python_execute` runs in a separate
-  subprocess with an AST-based import allowlist, rejection of dunder-
-  based attribute access, and a real killable timeout — re-verified
-  this project against 16 known restricted-exec escape patterns (dunder
-  gadget chains, `globals()`/`vars()`, `getattr` bypass attempts,
-  disallowed imports), all correctly rejected. Documented honestly as
-  layered defense (POSIX resource limits don't apply on Windows, where
-  the timeout is the enforced boundary), not claimed as a full OS-level
-  sandbox. `sql_execute` defaults to read-only (`SELECT`/`WITH`) with
+- **Sandbox escape: tool unregistered.** `python_execute` runs code in a
+  separate subprocess with AST-based checks and a real killable timeout,
+  but those checks are language-level only, and they were escapable:
+  `collections._sys.modules['os']` reached `os` and could run shell
+  commands. Blocking `_`-prefixed attributes was not enough — a review
+  then found `statistics.sys`, `re.enum.sys` and a generator
+  `gi_frame.f_back.f_globals` walk. Those known escapes are now rejected
+  (regression tests in `tests/test_sandbox_escape.py`), and the child
+  runs with an empty environment so it can't read API keys. Because
+  language-level Python sandboxes can't be shown to be safe, the tool is
+  **no longer registered** in any pipeline run (no agent used it). Re-enable
+  it only behind a real OS-level sandbox. `sql_execute` defaults to read-only (`SELECT`/`WITH`) with
   an explicit `allow_write=True` opt-in, and enforces a query timeout.
 - **Untrusted external content**: GitHub repo descriptions are
   attacker-influenceable, unbounded-length external text — a real
@@ -535,7 +646,8 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests/ -v` — **208 passed, 2 skipped**.
+- `pytest tests -q -rs` (Python 3.12) — **538 passed, 0 skipped**, with
+  no network access and no provider keys.
 - `ruff check app tests` — clean.
 - `terraform fmt` / `init` / `validate` / `plan` / `apply` — all run
   for real against a live AWS account in `ap-south-1`, not just
@@ -581,6 +693,22 @@ is active; `reasoning.model_used` in every report/trace tells you.
 Cumulative usage across every LLM call a run makes (not just the last
 one) is tracked via `PipelineState.llm_calls` and rolled up into
 `eval_scores.cost_usd`/`input_tokens`/`output_tokens`/`total_tokens`.
+
+**Defaults and switching.** The default backend is `anthropic` everywhere:
+the app (`app/adapters/llm.py`), `docker-compose.yml` and ECS
+(`infra/main.tf` → `llm_backend`). To use Gemini:
+
+- Locally or in Compose: `LLM_BACKEND=gemini` and `GEMINI_API_KEY` in `.env`.
+- On ECS: `llm_backend = "gemini"` and `gemini_api_key` (sensitive) in
+  your tfvars. Terraform then creates the `airw/gemini-api-key` secret and
+  injects `GEMINI_API_KEY` (plus `GEMINI_MODEL` from `gemini_model`) into
+  the task. With an empty `gemini_api_key`, no secret is created.
+
+`GET /health` reports the configured backend (`llm_backend`,
+`active_llm`, `credentials_present`) from configuration alone — it never
+builds a provider client or makes a network call. Whether a key actually
+works only shows up in a real run's `reasoning_model_used`, the quality
+gate, and `/stats`' `real_llm_inference_rate`.
 
 | Provider | `LLM_BACKEND` | Required env | Verification status |
 |---|---|---|---|
@@ -662,8 +790,9 @@ comparison table for anything else. This pass:
 
 `app/tools/` provides a typed `Tool` ABC (pydantic `Input`/`Output`
 models, real JSON schemas) and a `ToolRegistry` that owns registration,
-lookup, timeout-enforced execution, and call tracing. Ten tools are
-registered: `calculator`, `python_execute`, `sql_execute`,
+lookup, timeout-enforced execution, and call tracing. Nine tools are
+registered (`python_execute` was unregistered in the Phase 1 security
+fixes): `calculator`, `sql_execute`,
 `vector_search`, `documentation_search`, `graph_search`,
 `memory_search`, `github_search`, `arxiv_search`, `web_search`. Agents
 only shape a tool's structured output into `Evidence` — retrieval/HTTP/
@@ -739,9 +868,9 @@ did; `JobStore` and `PostgresMemoryStore`'s semantic-memory methods had
 no direct test coverage. All closed with new tests
 (`tests/test_security.py`, `tests/test_job_store.py`, and additions to
 `tests/test_tools.py`/`test_phase3.py`/`test_phase4.py`). The
-`python_execute` sandbox was re-verified against 16 known restricted-
-exec escape patterns beyond the 2 the original tests covered — all
-correctly rejected.
+`python_execute` sandbox was checked against 16 known restricted-exec
+escape patterns at the time; a later review (#21) found escapes those
+did not cover, so the tool is now unregistered (see [Security](#security)).
 
 **One finding intentionally left as documentation, not code**: on a
 verification retry, `node_timings_ms` overwrites (doesn't accumulate) a
@@ -783,30 +912,62 @@ with pipeline wiring.
 
 ## Dev environment notes
 
-This project's development happened primarily on Windows with Python
-3.13, with Docker available and used for the verification described
-above. One thing that follows from the Windows/Python 3.13 combination
-specifically:
+This project's development happened primarily on Windows, with Docker
+available and used for the verification described above. Use Python
+3.12, the version CI uses:
 
 - `pgserver` (the embedded-Postgres package `tests/test_phase4.py`
-  needs for real pgvector/Postgres integration tests) has no published
-  wheel for Windows + Python 3.13, so those 2 tests skip via
-  `pytest.importorskip` on this machine rather than run — a local
-  test-environment gap, not a code regression. Run
-  `tests/test_phase4.py` on Linux/WSL/CI (where `pgserver` has a wheel)
-  to re-verify directly. The Compose `postgres` service itself runs and
-  passes its healthcheck regardless — see ["Verified
-  locally"](#verified-locally).
+  needs for real pgvector/Postgres integration tests) installs on
+  Python 3.12 but has no wheel for Windows + Python 3.13, where those
+  tests skip via `pytest.importorskip`. A 3.12 virtualenv runs the
+  whole suite with 0 skips:
+  `py -3.12 -m venv .venv312` then
+  `.venv312\Scripts\python -m pip install -r requirements-dev.txt`.
 
 ## Cost tracking note
 
-`cost_usd` uses Claude Sonnet 5's introductory pricing ($2/$10 per
-million input/output tokens), scheduled to move to standard pricing
-($3/$15) on **September 1, 2026**; Gemini and any model not in
+`cost_usd` uses Claude Sonnet 5's standard pricing ($3/$15 per million
+input/output tokens, in effect since **September 1, 2026**, when the
+$2/$10 introductory rate ended); Gemini and any model not in
 `PRICING_PER_MILLION` fall back to a conservative $3/$15-per-million
 default. `PRICING_PER_MILLION` in `app/core/evaluation.py` is a best-
 effort snapshot, not a live price feed — check each provider's current
 pricing page before relying on it for real budgeting.
+
+## Known limitations after Phase 2
+
+- **Relevance filtering is lexical without a model**
+  (`app/core/relevance.py`, threshold `RELEVANCE_MIN_SCORE=0.15`). An item
+  must match a *specific* word in the question, not just a generic one
+  like "latency". Items from the built-in agent-memory corpus are used
+  only when that corpus covers more than half of the question's specific
+  words, so "How much memory does Postgres need?" gets none of them. It
+  still can't understand meaning:
+  - Reworded on-topic questions can lose everything: "How do agents
+    remember things across sessions?" keeps 0 of 8 items. The report then
+    says "No relevant evidence found" rather than guessing.
+  - Off-topic items can still slip through: in a set of 12 off-topic
+    questions never used for tuning, one ("How is knowledge passed
+    between generations?") kept 1 item. Any question whose specific words
+    are all in the corpus (such as "memory" alone) also matches.
+
+  A real LLM adds a batched relevance check on top.
+- **Recommendation requests are detected with word patterns.** "X vs Y",
+  "should we", "choose" and choice-style "X or Y" count as asking for a
+  recommendation, so a factual question that uses those words ("How does
+  Raft choose a leader?") is treated as one too.
+- **Stale-job recovery has a 30-minute window.** At startup, queued/running
+  jobs older than `STALE_JOB_MINUTES` (30) are marked failed. A job that
+  was interrupted less than 30 minutes before a restart stays `running`
+  until a later restart.
+- **Unnamed API keys share one identity.** An entry in `SYNQ_API_KEYS`
+  without a `name:` maps to `anonymous`, so every unnamed key sees the
+  other unnamed keys' runs. Use named keys for real users. The name
+  `admin` is reserved and rejected for user keys.
+- **Judge prompts include retrieved text.** The LLM relevance and
+  entailment checks pass evidence text (including web/arXiv/GitHub
+  content) into the prompt, so hostile content could try to steer a
+  verdict. Entailment judges each claim against the whole evidence pool.
 
 ## Why some things are stubs, not fakes
 
@@ -840,6 +1001,22 @@ For a real standalone Postgres (the `postgres` service in
 `VECTOR_STORE_BACKEND=pgvector`, `MEMORY_STORE_BACKEND=postgres` and run
 the app normally — same adapter code path the tests exercise.
 
+**Durable run history (#6).** Jobs and traces default to SQLite files,
+which are lost whenever a Fargate task is replaced. Set
+`JOB_STORE_BACKEND=postgres` and `TRACE_STORE_BACKEND=postgres` (with
+`POSTGRES_DSN`) to keep them in Postgres; the schema is created on first
+use (`app/adapters/pg_stores.py`). On ECS, set the Terraform variables
+`job_store_backend`, `trace_store_backend` (and `memory_store_backend`)
+to `postgres`. `POSTGRES_DSN` is injected from the `airw/postgres-dsn`
+Secrets Manager secret, which Terraform builds from the RDS endpoint
+and `rds_master_password`. Existing SQLite history is not migrated (it is
+ephemeral in production anyway). `storage_encrypted = true` is set on
+the RDS instance — applying it **replaces** the instance, which is only
+acceptable while it holds no real data.
+
+CI sets `SYNQ_REQUIRE_PGSERVER=1`, so if `pgserver` fails to install the
+run fails instead of silently skipping the Postgres tests.
+
 ## Project layout
 
 ```
@@ -850,11 +1027,11 @@ app/
   agents/     # specialist agents (research, knowledge, github, math, graphrag, arxiv, websearch)
   adapters/   # pluggable LLM (Claude/Bedrock/Gemini/stub) / vector store (FAISS/pgvector) /
               # graph store (NetworkX/Neo4j) / memory store (SQLite/Postgres) / trace store / job store
-  tools/      # Tool registry: calculator, python_execute, sql_execute, vector_search,
+  tools/      # Tool registry: calculator, sql_execute, vector_search (python_execute exists but is unregistered — see Security),
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
-tests/        # pytest suite — 208 passed, 2 skipped (Postgres integration tests, platform-dependent —
-              # see "Dev environment notes"); no Docker/cloud services required to run it
+tests/        # pytest suite — 538 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
+              # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
               # real AWS account (see "AWS deployment"), not just validated
 docker-compose.yml   # app + postgres/pgvector + neo4j — verified locally (see "Verified locally")

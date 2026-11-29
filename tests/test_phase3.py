@@ -14,6 +14,7 @@ from app.core.graph import run_pipeline
 from app.core.models import Evidence, FusedKnowledge, ReasoningOutput, SubTask
 from app.tools.arxiv_search import ArxivSearchTool
 from app.tools.registry import ToolRegistry
+from tests.conftest import AUTH_HEADERS
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +77,9 @@ def test_cost_zero_for_stub_usage():
 
 def test_cost_computed_for_real_usage():
     cost = evaluation.compute_cost_usd("claude:claude-sonnet-5", {"input_tokens": 1_000_000, "output_tokens": 1_000_000})
-    assert cost == pytest.approx(2.00 + 10.00, rel=1e-3)
+    # #26: standard Sonnet 5 pricing ($3/$15 per million) since 2026-09-01;
+    # this test previously encoded the expired $2/$10 introductory rate.
+    assert cost == pytest.approx(3.00 + 15.00, rel=1e-3)
 
 
 def test_trace_store_records_and_retrieves(tmp_path):
@@ -194,7 +197,7 @@ def test_api_trace_endpoints():
     from app.api.main import app
     from tests.conftest import wait_for_completion
 
-    client = TestClient(app)
+    client = TestClient(app, headers=AUTH_HEADERS)
 
     resp = client.post("/research", json={"query": "Compare memory architectures for agents"})
     run_id = resp.json()["run_id"]

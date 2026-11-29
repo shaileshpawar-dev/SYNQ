@@ -20,20 +20,73 @@ completed yet — they don't fabricate partial results.
 
 from __future__ import annotations
 
+import logging
+import os
+import threading
 import uuid
+from contextlib import asynccontextmanager
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from dotenv import load_dotenv
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from app.adapters.job_store import get_job_store
-from app.adapters.llm import get_llm
+from app.adapters.job_store import STALE_JOB_ERROR, get_job_store, stale_job_minutes
+from app.adapters.llm import describe_configured_llm, get_llm  # noqa: F401  (get_llm: patched by tests)
+from app.adapters.memory_store import get_memory_store
 from app.adapters.trace_store import get_trace_store
 from app.api.dashboard import DASHBOARD_HTML
+from app.api.security import (
+    ADMIN_NAME,
+    Caller,
+    enforce_run_creation_limits,
+    require_admin_key,
+    require_api_key,
+)
 from app.core import evaluation
 from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
 from app.core.graph import run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
+
+
+def _is_test_environment() -> bool:
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("SYNQ_ENV") == "test"
+
+
+def load_env_for_serving() -> bool:
+    """Loads a local `.env` into the process environment, but only when the
+    app is actually being served — never at import time and never under
+    tests, so importing this module can't pull real provider keys into a
+    test process. Returns whether `.env` loading was attempted."""
+    if _is_test_environment():
+        return False
+    load_dotenv()
+    return True
+
+
+def recover_stale_jobs() -> int:
+    """#28: runs left queued/running by a restart are marked failed at
+    startup instead of staying 'running' forever."""
+    count = get_job_store().recover_stale(stale_job_minutes())
+    if count:
+        logging.getLogger(__name__).warning("marked %d stale job(s) as failed: %s", count, STALE_JOB_ERROR)
+    return count
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    load_env_for_serving()
+    recover_stale_jobs()
+    yield
+
 
 app = FastAPI(
     title="SYNQ",
@@ -42,6 +95,7 @@ app = FastAPI(
                  "reflection: intent -> plan -> parallel agents -> fusion -> reasoning -> "
                  "verification -> reflection -> memory -> report.",
     version="0.4.0",
+    lifespan=_lifespan,
 )
 
 
@@ -61,6 +115,7 @@ class StatusResponse(BaseModel):
     progress: float
     current_stage: str | None
     error: str | None
+    quality_passed: bool | None = None
 
 
 def _evidence_stance(claim: str, cluster: str, contradictions: list[str]) -> str:
@@ -114,6 +169,37 @@ def _build_result(state: PipelineState) -> dict:
                 for t in state.plan.subtasks
             ],
         }
+    provider_error = state.reasoning.provider_error if state.reasoning else None
+    llm_inference_succeeded = _llm_inference_succeeded(state)
+
+    # #8: only a real LLM entailment check can verify grounding; the keyword
+    # heuristic is "consistent with evidence" at best.
+    verification_method = state.verification.verification_method if state.verification else None
+    grounding_verified = bool(
+        state.verification and state.verification.all_claims_supported
+        and verification_method == "llm_entailment"
+    )
+    faithfulness = state.eval_scores.faithfulness if state.eval_scores else None
+    citation_accuracy = state.eval_scores.citation_accuracy if state.eval_scores else None
+
+    quality_passed = (
+        bool(state.final_report_markdown)
+        and llm_inference_succeeded
+        and grounding_verified
+        and (faithfulness is None or faithfulness >= 0.50)
+    )
+
+    quality_gate = {
+        "passed": quality_passed,
+        "workflow_completed": bool(state.final_report_markdown),
+        "llm_inference_succeeded": llm_inference_succeeded,
+        "provider_error": provider_error,
+        "grounding_verified": grounding_verified,
+        "verification_method": verification_method,
+        "faithfulness": faithfulness,
+        "citation_accuracy": citation_accuracy,
+    }
+
     return {
         "final_report_markdown": state.final_report_markdown,
         "verification_loops": state.verification_loops,
@@ -130,6 +216,8 @@ def _build_result(state: PipelineState) -> dict:
         "tool_call_count": len(state.tool_calls),
         "plan": plan,
         "agent_calls": agent_calls,
+        "agent_attempts": state.agent_attempts,  # per-attempt query + agent stats (#22)
+        "relevance": state.relevance_stats,  # #7: relevance_method, kept/dropped counts
         "tool_calls": tool_calls,
         "evidence": evidence,
         "agreements": fused.agreements if fused else [],
@@ -138,7 +226,28 @@ def _build_result(state: PipelineState) -> dict:
         "reflection": state.reflection.model_dump() if state.reflection else None,
         "memories_retrieved": [m.model_dump() for m in state.retrieved_memories],
         "semantic_memories_consolidated": state.semantic_memories_consolidated,
+        "quality_gate": quality_gate,
     }
+
+
+_DETERMINISTIC_MODEL_PREFIXES = ("stub:deterministic", "template:deterministic")
+
+
+def _llm_inference_succeeded(state: PipelineState) -> bool:
+    """Whether this run's reasoning really came from an LLM — derived from
+    what the run itself recorded, never from a fresh get_llm() call (which
+    reflects current config, not the run). The deterministic stub/template
+    fallback is honest but is not inference, so it never counts (N3)."""
+    if state.reasoning is None:
+        return False
+    model_used = state.reasoning.model_used or ""
+    if not model_used or model_used.startswith(_DETERMINISTIC_MODEL_PREFIXES) or "failed" in model_used:
+        return False
+    if state.reasoning.provider_error:
+        return False
+    if state.llm_calls and all(c.model.startswith(_DETERMINISTIC_MODEL_PREFIXES) for c in state.llm_calls):
+        return False
+    return True
 
 
 def _execute_research_job(run_id: str, query: str, user_id: str) -> None:
@@ -150,15 +259,24 @@ def _execute_research_job(run_id: str, query: str, user_id: str) -> None:
     try:
         state = run_pipeline(query, user_id=user_id, run_id=run_id,
                               on_stage=lambda stage: job_store.update_stage(run_id, stage))
-        job_store.mark_completed(run_id, _build_result(state))
+        result = _build_result(state)
+        provider_err = state.reasoning.provider_error if state.reasoning else None
+        job_store.mark_completed(run_id, result, error=provider_err)
     except Exception as e:  # a failed run is a structured error state, not a crashed process
         job_store.mark_failed(run_id, f"{type(e).__name__}: {e}")
 
 
-def _require_completed(run_id: str) -> ResearchJob:
+def _owned_job(run_id: str, caller: Caller) -> ResearchJob:
+    """#15: a run the caller doesn't own is reported as not found (404), so
+    other users' run ids can't be probed."""
     job = get_job_store().get(run_id)
-    if job is None:
+    if job is None or not caller.can_see(job.user_id):
         raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
+    return job
+
+
+def _require_completed(run_id: str, caller: Caller) -> ResearchJob:
+    job = _owned_job(run_id, caller)
     if job.status != JobStatus.COMPLETED:
         raise HTTPException(status_code=409,
                              detail=f"run_id={run_id} is '{job.status.value}', not completed yet")
@@ -175,55 +293,85 @@ def root() -> RedirectResponse:
 
 @app.get("/health")
 def health() -> dict:
-    llm = get_llm()
-    return {"status": "ok", "active_llm": llm.name}
+    """Liveness plus the configured LLM backend (#5). Built from config only:
+    no provider client is created and no network call is made per check."""
+    return {"status": "ok", **describe_configured_llm()}
+
+
+_run_creation_lock = threading.Lock()
+# Queued/running rows older than this don't count toward the concurrency
+# cap, so a crash or redeploy that strands rows can't lock everyone out.
+ACTIVE_JOB_MAX_AGE_MINUTES = 30
 
 
 @app.post("/research", response_model=ResearchJob, status_code=202)
-def create_research(req: ResearchRequest, background_tasks: BackgroundTasks) -> ResearchJob:
+def create_research(req: ResearchRequest, background_tasks: BackgroundTasks, request: Request,
+                    caller: Caller = Depends(require_api_key)) -> ResearchJob:
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="query must not be empty")
+    # #15: a user key's name IS the caller's user_id; any user_id in the body
+    # is ignored. The admin key (and auth-disabled local dev) may set user_id
+    # explicitly; the admin otherwise runs as "admin".
+    if not caller.is_admin:
+        user_id = caller.user_id
+    elif caller.user_id == ADMIN_NAME:
+        user_id = req.user_id if "user_id" in req.model_fields_set else ADMIN_NAME
+    else:
+        user_id = req.user_id
 
-    run_id = uuid.uuid4().hex[:10]
-    job = get_job_store().create(run_id, req.query, req.user_id)
-    background_tasks.add_task(_execute_research_job, run_id, req.query, req.user_id)
+    job_store = get_job_store()
+    # Count-then-create under one lock so concurrent POSTs (FastAPI runs
+    # sync routes in a threadpool) can't both pass the concurrency cap.
+    # Per process only; several ECS tasks each enforce their own cap.
+    with _run_creation_lock:
+        active = job_store.count_active(max_age_minutes=ACTIVE_JOB_MAX_AGE_MINUTES)
+        enforce_run_creation_limits(request, active_jobs=active)
+        run_id = uuid.uuid4().hex[:10]
+        job = job_store.create(run_id, req.query, user_id)
+    background_tasks.add_task(_execute_research_job, run_id, req.query, user_id)
     return job
 
 
 @app.get("/research/{run_id}", response_model=ResearchJob)
-def get_research(run_id: str) -> ResearchJob:
-    job = get_job_store().get(run_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
-    return job
+def get_research(run_id: str, caller: Caller = Depends(require_api_key)) -> ResearchJob:
+    return _owned_job(run_id, caller)
 
 
 @app.get("/research/{run_id}/status", response_model=StatusResponse)
-def get_research_status(run_id: str) -> StatusResponse:
-    job = get_job_store().get(run_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
-    return StatusResponse(run_id=job.run_id, status=job.status, progress=job.progress,
-                           current_stage=job.current_stage, error=job.error)
+def get_research_status(run_id: str, caller: Caller = Depends(require_api_key)) -> StatusResponse:
+    job = _owned_job(run_id, caller)
+    quality_passed = None
+    if job.result and isinstance(job.result, dict):
+        qg = job.result.get("quality_gate")
+        if isinstance(qg, dict):
+            quality_passed = qg.get("passed")
+    return StatusResponse(
+        run_id=job.run_id,
+        status=job.status,
+        progress=job.progress,
+        current_stage=job.current_stage,
+        error=job.error,
+        quality_passed=quality_passed,
+    )
 
 
 @app.get("/research/{run_id}/report")
-def get_research_report(run_id: str) -> dict:
-    job = _require_completed(run_id)
+def get_research_report(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
+    job = _require_completed(run_id, caller)
     return {"run_id": run_id, "final_report_markdown": job.result["final_report_markdown"],
             "confidence": job.result["confidence"], "reasoning_model_used": job.result["reasoning_model_used"]}
 
 
 @app.get("/research/{run_id}/evidence")
-def get_research_evidence(run_id: str) -> dict:
-    job = _require_completed(run_id)
+def get_research_evidence(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
+    job = _require_completed(run_id, caller)
     return {"run_id": run_id, "evidence": job.result["evidence"],
             "agreements": job.result["agreements"], "contradictions": job.result["contradictions"]}
 
 
 @app.get("/research/{run_id}/metrics")
-def get_research_metrics(run_id: str) -> dict:
-    job = _require_completed(run_id)
+def get_research_metrics(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
+    job = _require_completed(run_id, caller)
     r = job.result
     return {"run_id": run_id, "eval_scores": r["eval_scores"], "eval_breakdown": r["eval_breakdown"],
             "context_stats": r["context_stats"],
@@ -235,28 +383,39 @@ def get_research_metrics(run_id: str) -> dict:
 
 
 @app.delete("/research/{run_id}", status_code=204)
-def delete_research(run_id: str) -> Response:
+def delete_research(run_id: str, _caller: Caller = Depends(require_admin_key)) -> Response:
     """Permanently removes one research run (and its trace, if any) —
     the frontend's history delete feature. Validates the id exists
     first (404, not a silent no-op) and touches only that run's own
     rows; every other run, and the job/trace stores themselves, are
     unaffected."""
-    if not get_job_store().delete(run_id):
+    job_store = get_job_store()
+    if job_store.get(run_id) is None:
         raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
+    # #14: dependent data first, the job row last, so a failure part-way
+    # leaves the run visible (and deletable again) instead of orphaning
+    # its memories behind an already-deleted job.
+    get_memory_store().remove_run(run_id)
     get_trace_store().delete(run_id)
+    job_store.delete(run_id)
     return Response(status_code=204)
 
 
 @app.get("/research/{run_id}/trace")
-def get_trace(run_id: str) -> dict:
+def get_trace(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
     """Full observability trace: per-node latency, every agent/tool call and
     its outcome, verification loop count, and eval scores — real data
     captured during that run, not reconstructed after the fact."""
+    job = get_job_store().get(run_id)
+    if job is not None and not caller.can_see(job.user_id):
+        raise HTTPException(status_code=404, detail=f"No trace found for run_id={run_id}")
+    if job is None and not caller.is_admin:
+        # A trace with no job row has no known owner: admin only.
+        raise HTTPException(status_code=404, detail=f"No trace found for run_id={run_id}")
     trace = get_trace_store().get(run_id)
     if trace is not None:
         return trace
 
-    job = get_job_store().get(run_id)
     if job is not None and job.status in (JobStatus.QUEUED, JobStatus.RUNNING):
         raise HTTPException(status_code=409,
                              detail=f"run_id={run_id} is '{job.status.value}'; trace isn't available until it completes")
@@ -264,20 +423,23 @@ def get_trace(run_id: str) -> dict:
 
 
 @app.get("/runs")
-def list_runs(limit: int = 20) -> list[dict]:
-    """Recent runs summary (any status) — powers the /dashboard view."""
-    return [j.model_dump() for j in get_job_store().list_recent(limit=limit)]
+def list_runs(limit: int = Query(20, ge=1, le=100), caller: Caller = Depends(require_api_key)) -> list[dict]:
+    """Recent runs summary (any status) — powers the /dashboard view. Only
+    the caller's own runs; the admin key sees everyone's (#15)."""
+    scope = None if caller.is_admin else caller.user_id
+    return [j.model_dump() for j in get_job_store().list_recent(limit=limit, user_id=scope)]
 
 
 @app.get("/stats")
-def fleet_stats(limit: int = 50) -> dict:
+def fleet_stats(limit: int = Query(50, ge=1, le=100), caller: Caller = Depends(require_api_key)) -> dict:
     """Cross-run aggregate stats over the last `limit` runs — completion
     rate, verification pass rate, average confidence/evidence/latency,
     and what fraction of completed runs used real LLM inference versus
     the labeled deterministic fallback. Pure aggregation over each run's
     own already-computed result (see evaluation.compute_fleet_stats) —
     no new instrumentation, nothing synthetic."""
-    jobs = get_job_store().list_recent(limit=limit)
+    scope = None if caller.is_admin else caller.user_id
+    jobs = get_job_store().list_recent(limit=limit, user_id=scope)
     return evaluation.compute_fleet_stats(jobs)
 
 

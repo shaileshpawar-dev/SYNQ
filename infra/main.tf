@@ -45,6 +45,133 @@ resource "aws_secretsmanager_secret_version" "anthropic_api_key" {
   secret_string = var.anthropic_api_key
 }
 
+# API keys for the write routes (app/api/security.py, review item #1).
+# The app fails closed (503 on POST/DELETE) if neither is set.
+variable "synq_api_keys" {
+  description = "Comma-separated user API keys for POST /research. Pass via TF_VAR_synq_api_keys; never commit a real value."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = length(trimspace(var.synq_api_keys)) > 0
+    error_message = "synq_api_keys must not be empty."
+  }
+}
+
+variable "synq_admin_api_key" {
+  description = "Admin API key (required for DELETE /research/{id}). Pass via TF_VAR_synq_admin_api_key; never commit a real value."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = length(trimspace(var.synq_admin_api_key)) > 0
+    error_message = "synq_admin_api_key must not be empty."
+  }
+}
+
+resource "aws_secretsmanager_secret" "synq_api_keys" {
+  name = "airw/synq-api-keys"
+}
+
+resource "aws_secretsmanager_secret_version" "synq_api_keys" {
+  secret_id     = aws_secretsmanager_secret.synq_api_keys.id
+  secret_string = var.synq_api_keys
+}
+
+resource "aws_secretsmanager_secret" "synq_admin_api_key" {
+  name = "airw/synq-admin-api-key"
+}
+
+resource "aws_secretsmanager_secret_version" "synq_admin_api_key" {
+  secret_id     = aws_secretsmanager_secret.synq_admin_api_key.id
+  secret_string = var.synq_admin_api_key
+}
+
+# Optional Gemini key (review item #5). The Bedrock path is blocked at the
+# account level, so production can use LLM_BACKEND=gemini instead: set
+# llm_backend = "gemini" and this key. When the key is empty, no secret is
+# created and GEMINI_API_KEY is not injected.
+variable "gemini_api_key" {
+  description = "Optional. Gemini API key; pass via TF_VAR_gemini_api_key. Leave empty to not create the secret."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "gemini_model" {
+  description = "Gemini model id used when llm_backend = \"gemini\""
+  type        = string
+  default     = "gemini-3.6-flash"
+}
+
+locals {
+  # Only whether a key is set is revealed here, never the key itself.
+  gemini_enabled = nonsensitive(var.gemini_api_key != "")
+}
+
+resource "aws_secretsmanager_secret" "gemini_api_key" {
+  count = local.gemini_enabled ? 1 : 0
+  name  = "airw/gemini-api-key"
+}
+
+resource "aws_secretsmanager_secret_version" "gemini_api_key" {
+  count         = local.gemini_enabled ? 1 : 0
+  secret_id     = aws_secretsmanager_secret.gemini_api_key[0].id
+  secret_string = var.gemini_api_key
+}
+
+# POSTGRES_DSN for the Postgres job/trace/memory/vector stores (review item
+# #6), built from the RDS endpoint + master password and kept in Secrets
+# Manager instead of a plain task-definition env var. var.postgres_dsn, if
+# set, overrides it (e.g. an external database). Only USED when a *_backend
+# variable below is set to postgres/pgvector; defaults stay sqlite/faiss.
+# NOTE: with the placeholder rds_master_password used for scoped deploys,
+# this secret holds a DSN with the wrong password — set the real password
+# before switching any backend to postgres.
+resource "aws_secretsmanager_secret" "postgres_dsn" {
+  name = "airw/postgres-dsn"
+}
+
+resource "aws_secretsmanager_secret_version" "postgres_dsn" {
+  secret_id = aws_secretsmanager_secret.postgres_dsn.id
+  secret_string = (var.postgres_dsn != "" ? var.postgres_dsn :
+  "postgresql://${aws_db_instance.airw_postgres.username}:${urlencode(var.rds_master_password)}@${aws_db_instance.airw_postgres.endpoint}/${aws_db_instance.airw_postgres.db_name}?sslmode=require")
+}
+
+locals {
+  base_task_secrets = [
+    {
+      name      = "ANTHROPIC_API_KEY"
+      valueFrom = aws_secretsmanager_secret.anthropic_api_key.arn
+    },
+    {
+      name      = "SYNQ_API_KEYS"
+      valueFrom = aws_secretsmanager_secret.synq_api_keys.arn
+    },
+    {
+      name      = "SYNQ_ADMIN_API_KEY"
+      valueFrom = aws_secretsmanager_secret.synq_admin_api_key.arn
+    },
+    {
+      name      = "POSTGRES_DSN"
+      valueFrom = aws_secretsmanager_secret.postgres_dsn.arn
+    },
+  ]
+  gemini_task_secrets = [
+    for s in aws_secretsmanager_secret.gemini_api_key : { name = "GEMINI_API_KEY", valueFrom = s.arn }
+  ]
+  task_secrets = concat(local.base_task_secrets, local.gemini_task_secrets)
+  readable_secret_arns = concat(
+    [
+      aws_secretsmanager_secret.anthropic_api_key.arn,
+      aws_secretsmanager_secret.synq_api_keys.arn,
+      aws_secretsmanager_secret.synq_admin_api_key.arn,
+      aws_secretsmanager_secret.postgres_dsn.arn,
+    ],
+    aws_secretsmanager_secret.gemini_api_key[*].arn,
+  )
+}
+
 resource "aws_ecs_cluster" "airw" {
   name = "airw-cluster"
 }
@@ -122,7 +249,7 @@ resource "aws_iam_role_policy" "airw_execution_secrets" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
-      Resource = [aws_secretsmanager_secret.anthropic_api_key.arn]
+      Resource = local.readable_secret_arns
     }]
   })
 }
@@ -152,17 +279,14 @@ resource "aws_ecs_task_definition" "airw_api" {
       environment = [
         { name = "VECTOR_STORE_BACKEND", value = var.vector_store_backend },
         { name = "MEMORY_STORE_BACKEND", value = var.memory_store_backend },
+        { name = "JOB_STORE_BACKEND", value = var.job_store_backend },
+        { name = "TRACE_STORE_BACKEND", value = var.trace_store_backend },
         { name = "GRAPH_STORE_BACKEND", value = var.graph_store_backend },
         { name = "LLM_BACKEND", value = var.llm_backend },
-        { name = "POSTGRES_DSN", value = var.postgres_dsn },
+        { name = "GEMINI_MODEL", value = var.gemini_model },
       ]
 
-      secrets = [
-        {
-          name      = "ANTHROPIC_API_KEY"
-          valueFrom = aws_secretsmanager_secret.anthropic_api_key.arn
-        }
-      ]
+      secrets = local.task_secrets
 
       logConfiguration = {
         logDriver = "awslogs"
@@ -201,11 +325,38 @@ variable "graph_store_backend" {
 }
 
 variable "llm_backend" {
-  default = "anthropic" # set to "bedrock" to use the BedrockLLM adapter instead of direct Anthropic API
+  # anthropic (needs anthropic_api_key) | gemini (needs gemini_api_key) |
+  # bedrock (needs model access on the AWS account — currently blocked).
+  default = "anthropic"
+
+  validation {
+    condition     = contains(["anthropic", "gemini", "bedrock"], var.llm_backend)
+    error_message = "llm_backend must be anthropic, gemini or bedrock."
+  }
+}
+
+variable "job_store_backend" {
+  description = "sqlite (default, ephemeral on Fargate) | postgres (RDS via POSTGRES_DSN; runs survive redeploys)"
+  default     = "sqlite"
+
+  validation {
+    condition     = contains(["sqlite", "postgres"], var.job_store_backend)
+    error_message = "job_store_backend must be sqlite or postgres."
+  }
+}
+
+variable "trace_store_backend" {
+  description = "sqlite (default) | postgres (RDS via POSTGRES_DSN)"
+  default     = "sqlite"
+
+  validation {
+    condition     = contains(["sqlite", "postgres"], var.trace_store_backend)
+    error_message = "trace_store_backend must be sqlite or postgres."
+  }
 }
 
 variable "postgres_dsn" {
-  description = "Only used when vector_store_backend/memory_store_backend = pgvector/postgres"
+  description = "Optional override for the generated airw/postgres-dsn secret (by default built from the RDS instance)"
   default     = ""
   sensitive   = true
 }
@@ -264,14 +415,33 @@ resource "aws_lb_target_group" "airw_api" {
   }
 }
 
+# Port 80. Without a domain (var.domain_name unset) it forwards to the app,
+# exactly as before. With a domain, the ACM cert + 443 listener below are
+# created and this listener only redirects (HTTP 301) to HTTPS.
 resource "aws_lb_listener" "airw_api" {
   load_balancer_arn = aws_lb.airw_api.arn
   port              = 80
   protocol          = "HTTP"
 
-  default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.airw_api.arn
+  dynamic "default_action" {
+    for_each = var.domain_name == "" ? [1] : []
+    content {
+      type             = "forward"
+      target_group_arn = aws_lb_target_group.airw_api.arn
+    }
+  }
+
+  dynamic "default_action" {
+    for_each = var.domain_name != "" ? [1] : []
+    content {
+      type = "redirect"
+
+      redirect {
+        port        = "443"
+        protocol    = "HTTPS"
+        status_code = "HTTP_301"
+      }
+    }
   }
 }
 
@@ -372,17 +542,22 @@ resource "aws_db_subnet_group" "airw" {
 }
 
 resource "aws_db_instance" "airw_postgres" {
-  identifier                = "airw-postgres"
-  engine                    = "postgres"
-  engine_version            = "16.15"
-  instance_class            = "db.t4g.micro"
-  allocated_storage         = 20
-  db_name                   = "airw"
-  username                  = "airw"
-  password                  = var.rds_master_password
-  db_subnet_group_name      = aws_db_subnet_group.airw.name
-  vpc_security_group_ids    = [aws_security_group.db.id]
-  publicly_accessible       = false
+  identifier             = "airw-postgres"
+  engine                 = "postgres"
+  engine_version         = "16.15"
+  instance_class         = "db.t4g.micro"
+  allocated_storage      = 20
+  db_name                = "airw"
+  username               = "airw"
+  password               = var.rds_master_password
+  db_subnet_group_name   = aws_db_subnet_group.airw.name
+  vpc_security_group_ids = [aws_security_group.db.id]
+  publicly_accessible    = false
+  # Review item #29. WARNING: enabling encryption on an existing instance
+  # FORCES A REPLACEMENT (destroy + create) of airw-postgres. That is
+  # acceptable only while it holds no real data — which is the case today
+  # (every store still defaults to sqlite). A final snapshot is taken first.
+  storage_encrypted         = true
   skip_final_snapshot       = false
   final_snapshot_identifier = "airw-postgres-final"
 }

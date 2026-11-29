@@ -169,7 +169,11 @@ def test_full_pipeline_tot_branches_get_genuinely_different_context():
     focus_cluster and its own (typically much smaller than the full
     pool) selected_evidence_count."""
     from app.core.graph import run_pipeline
-    state = run_pipeline("Compare vector databases and knowledge graphs for RAG, and recommend one")
+    # Phase 2 (#7): the old question reached Tree-of-Thoughts only because
+    # off-topic seed evidence formed extra clusters; with relevance filtering
+    # it has one relevant cluster, so the test uses an on-topic question
+    # that genuinely has 2+ relevant evidence clusters.
+    state = run_pipeline("Compare episodic vector memory and knowledge graph memory for agents, and recommend one")
     if state.reasoning_strategy != "tree_of_thoughts+debate":
         pytest.skip("this query didn't trigger ToT+Debate on this run")
     branches = state.context_stats["branches"]
@@ -241,7 +245,11 @@ def test_verification_still_sees_full_evidence_pool_not_reduced_context():
     state.fused_knowledge directly, never whatever reduced context a
     reasoning call was shown — confirmed via a real pipeline run."""
     from app.core.graph import run_pipeline
-    state = run_pipeline("Compare vector databases and knowledge graphs for RAG, and recommend one")
+    # Phase 2 (#7): the old question reached Tree-of-Thoughts only because
+    # off-topic seed evidence formed extra clusters; with relevance filtering
+    # it has one relevant cluster, so the test uses an on-topic question
+    # that genuinely has 2+ relevant evidence clusters.
+    state = run_pipeline("Compare episodic vector memory and knowledge graph memory for agents, and recommend one")
     full_evidence_count = sum(len(v) for v in state.fused_knowledge.clusters.values())
     if state.context_stats and state.context_stats.get("branches"):
         for b in state.context_stats["branches"]:
@@ -253,7 +261,11 @@ def test_verification_still_sees_full_evidence_pool_not_reduced_context():
 
 def test_deterministic_fallback_stub_llm_still_works_end_to_end():
     from app.core.graph import run_pipeline
-    state = run_pipeline("Compare vector databases and knowledge graphs for RAG, and recommend one")
+    # Phase 2 (#7): the old question reached Tree-of-Thoughts only because
+    # off-topic seed evidence formed extra clusters; with relevance filtering
+    # it has one relevant cluster, so the test uses an on-topic question
+    # that genuinely has 2+ relevant evidence clusters.
+    state = run_pipeline("Compare episodic vector memory and knowledge graph memory for agents, and recommend one")
     assert state.final_report_markdown
     assert state.reasoning is not None
     assert state.eval_scores.cost_usd == 0.0  # stub LLM, no key configured in test env
@@ -301,7 +313,11 @@ def test_full_pipeline_populates_context_stats_and_cumulative_llm_accounting():
     and cumulative LLM usage accounting (from the prior hardening
     phase) is preserved, not regressed by this change."""
     from app.core.graph import run_pipeline
-    state = run_pipeline("Compare vector databases and knowledge graphs for RAG, and recommend one")
+    # Phase 2 (#7): the old question reached Tree-of-Thoughts only because
+    # off-topic seed evidence formed extra clusters; with relevance filtering
+    # it has one relevant cluster, so the test uses an on-topic question
+    # that genuinely has 2+ relevant evidence clusters.
+    state = run_pipeline("Compare episodic vector memory and knowledge graph memory for agents, and recommend one")
     assert state.context_stats is not None
     assert state.context_stats["strategy"] in ("direct", "tree_of_thoughts+debate")
     assert state.eval_scores.llm_call_count is not None

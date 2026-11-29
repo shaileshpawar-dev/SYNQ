@@ -132,6 +132,19 @@ def test_delete_is_safe_to_call_twice(tmp_path):
     assert store.delete("run1") is False  # already gone — not an error, just nothing to delete
 
 
+def test_list_recent_breaks_created_at_ties_by_insertion_order(tmp_path):
+    """N8: Windows' ~15 ms clock gives consecutive creates the same
+    created_at; ordering must still be newest-inserted first."""
+    import sqlite3
+    db = tmp_path / "jobs.db"
+    store = JobStore(db_path=str(db))
+    for i in range(5):
+        store.create(f"run{i}", f"query {i}", "u")
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE jobs SET created_at = '2026-11-28T00:00:00+00:00'")
+    assert [j.run_id for j in store.list_recent(limit=5)] == ["run4", "run3", "run2", "run1", "run0"]
+
+
 def test_list_recent_orders_newest_first_and_respects_limit(tmp_path):
     store = JobStore(db_path=str(tmp_path / "jobs.db"))
     for i in range(5):

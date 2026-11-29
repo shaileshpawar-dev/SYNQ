@@ -13,11 +13,44 @@ Same local-SQLite-now / Postgres-later pattern as memory_store.py.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 from app.core.models import PipelineState
+
+
+def trace_row(state: PipelineState) -> tuple:
+    """One trace row, in column order — shared by the SQLite and Postgres
+    trace stores so both persist exactly the same data."""
+    agent_calls = [
+        {"agent": r.agent_name, "task_id": r.task_id, "success": r.success,
+         "evidence_count": len(r.evidence), "latency_ms": r.latency_ms, "error": r.error}
+        for r in state.agent_results
+    ]
+    tool_calls = [
+        {"tool_name": t.tool_name, "agent": t.agent, "task_id": t.task_id,
+         "latency_ms": t.latency_ms, "success": t.success, "error_category": t.error_category}
+        for t in state.tool_calls
+    ]
+    ev = state.eval_scores
+    return (
+        state.run_id, state.query, state.started_at, state.finished_at,
+        json.dumps(state.node_timings_ms), json.dumps(agent_calls),
+        json.dumps(tool_calls), len(tool_calls),
+        state.verification_loops,
+        state.reasoning.model_used if state.reasoning else None,
+        state.reasoning_strategy,
+        ev.faithfulness if ev else None,
+        ev.hallucination_rate if ev else None,
+        ev.citation_accuracy if ev else None,
+        state.reflection.final_confidence if state.reflection else None,
+        ev.cost_usd if ev else None,
+        ev.latency_ms if ev else None,
+        json.dumps(state.relevance_stats) if state.relevance_stats is not None else None,
+        state.verification.verification_method if state.verification else None,
+    )
 
 
 class TraceStore:
@@ -36,10 +69,15 @@ class TraceStore:
         ("tool_calls", "ALTER TABLE traces ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]'"),
         ("tool_call_count", "ALTER TABLE traces ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0"),
         ("reasoning_strategy", "ALTER TABLE traces ADD COLUMN reasoning_strategy TEXT"),
+        ("relevance", "ALTER TABLE traces ADD COLUMN relevance TEXT"),
+        ("verification_method", "ALTER TABLE traces ADD COLUMN verification_method TEXT"),
     ]
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._db_path, timeout=30.0)
+
     def _init_schema(self) -> None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS traces (
@@ -59,7 +97,9 @@ class TraceStore:
                     citation_accuracy REAL,
                     confidence REAL,
                     cost_usd REAL,
-                    total_latency_ms INTEGER
+                    total_latency_ms INTEGER,
+                    relevance TEXT,
+                    verification_method TEXT
                 )
                 """
             )
@@ -70,53 +110,21 @@ class TraceStore:
             conn.commit()
 
     def record(self, state: PipelineState) -> None:
-        agent_calls = [
-            {
-                "agent": r.agent_name,
-                "task_id": r.task_id,
-                "success": r.success,
-                "evidence_count": len(r.evidence),
-                "latency_ms": r.latency_ms,
-                "error": r.error,
-            }
-            for r in state.agent_results
-        ]
-        tool_calls = [
-            {
-                "tool_name": t.tool_name, "agent": t.agent, "task_id": t.task_id,
-                "latency_ms": t.latency_ms, "success": t.success,
-                "error_category": t.error_category,
-            }
-            for t in state.tool_calls
-        ]
-        eval_scores = state.eval_scores
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO traces "
                 "(run_id, query, started_at, finished_at, node_timings_ms, agent_calls, "
                 "tool_calls, tool_call_count, "
                 "verification_loops, reasoning_model_used, reasoning_strategy, faithfulness, hallucination_rate, "
-                "citation_accuracy, confidence, cost_usd, total_latency_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    state.run_id, state.query, state.started_at, state.finished_at,
-                    json.dumps(state.node_timings_ms), json.dumps(agent_calls),
-                    json.dumps(tool_calls), len(tool_calls),
-                    state.verification_loops,
-                    state.reasoning.model_used if state.reasoning else None,
-                    state.reasoning_strategy,
-                    eval_scores.faithfulness if eval_scores else None,
-                    eval_scores.hallucination_rate if eval_scores else None,
-                    eval_scores.citation_accuracy if eval_scores else None,
-                    state.reflection.final_confidence if state.reflection else None,
-                    eval_scores.cost_usd if eval_scores else None,
-                    eval_scores.latency_ms if eval_scores else None,
-                ),
+                "citation_accuracy, confidence, cost_usd, total_latency_ms, relevance, "
+                "verification_method) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                trace_row(state),
             )
             conn.commit()
 
     def get(self, run_id: str) -> dict | None:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM traces WHERE run_id = ?", (run_id,)).fetchone()
             if not row:
@@ -125,18 +133,19 @@ class TraceStore:
             d["node_timings_ms"] = json.loads(d["node_timings_ms"])
             d["agent_calls"] = json.loads(d["agent_calls"])
             d["tool_calls"] = json.loads(d["tool_calls"])
+            d["relevance"] = json.loads(d["relevance"]) if d.get("relevance") else None
             return d
 
     def delete(self, run_id: str) -> None:
         """Best-effort removal of one run's trace — a queued/failed run
         may never have had one recorded, so this doesn't report whether
         a row existed (JobStore.delete is the source of truth for that)."""
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute("DELETE FROM traces WHERE run_id = ?", (run_id,))
             conn.commit()
 
     def list_recent(self, limit: int = 20) -> list[dict]:
-        with closing(sqlite3.connect(self._db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT run_id, query, started_at, finished_at, verification_loops, "
@@ -147,5 +156,15 @@ class TraceStore:
             return [dict(r) for r in rows]
 
 
-def get_trace_store() -> TraceStore:
-    return TraceStore()
+def get_trace_store():
+    """TRACE_STORE_BACKEND: sqlite (default) | postgres (needs POSTGRES_DSN) — #6."""
+    backend = os.environ.get("TRACE_STORE_BACKEND", "sqlite")
+    if backend == "sqlite":
+        return TraceStore()
+    if backend == "postgres":
+        dsn = os.environ.get("POSTGRES_DSN")
+        if not dsn:
+            raise RuntimeError("TRACE_STORE_BACKEND=postgres requires POSTGRES_DSN to be set")
+        from app.adapters.pg_stores import PostgresTraceStore
+        return PostgresTraceStore(dsn)
+    raise NotImplementedError(f"TRACE_STORE_BACKEND={backend} not supported")

@@ -127,10 +127,38 @@ def _contradiction_for_cluster(cluster: str, evs: list[Evidence]) -> str | None:
     )
 
 
+def _normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def dedupe_evidence(evidence: list[Evidence]) -> list[Evidence]:
+    """Keeps the first item for each normalized (claim, source) pair (#22),
+    so the same finding retrieved twice — by two agents, or on a retry —
+    counts once in clustering, corroboration and the evidence count."""
+    seen: set[tuple[str, str]] = set()
+    unique = []
+    for ev in evidence:
+        key = (_normalize(ev.claim), _normalize(ev.source))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(ev)
+    return unique
+
+
+def drop_graph_duplicates(evidence: list[Evidence]) -> list[Evidence]:
+    """#24: GraphRAG now quotes a linked document's own first sentence. When
+    the research/knowledge agents already returned that same document, the
+    graph hit is the same finding, not independent corroboration."""
+    direct_claims = {_normalize(ev.claim) for ev in evidence if ev.source != "graph_traversal"}
+    return [ev for ev in evidence
+            if not (ev.source == "graph_traversal" and _normalize(ev.claim) in direct_claims)]
+
+
 def fuse(topic: str, agent_results: list[AgentResult]) -> FusedKnowledge:
-    all_evidence: list[Evidence] = [
+    all_evidence: list[Evidence] = drop_graph_duplicates(dedupe_evidence([
         ev for res in agent_results if res.success for ev in res.evidence
-    ]
+    ]))
     # Stable per-run evidence_id, assigned once here (the single place all
     # evidence for a run passes through) so context selection and citation
     # tracking downstream can reference a specific item reliably instead of

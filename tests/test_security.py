@@ -27,7 +27,7 @@ from app.api.dashboard import DASHBOARD_HTML
 from app.api.main import app
 from app.tools.base import ToolError, ToolErrorCategory
 from app.tools.python_exec import PythonExecuteTool
-from tests.conftest import wait_for_completion
+from tests.conftest import AUTH_HEADERS, wait_for_completion
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +79,7 @@ def test_malicious_query_survives_api_unescaped_but_dashboard_would_escape_it():
     time, verified separately above. This just confirms the API doesn't
     accidentally corrupt or reject a query containing HTML/script
     characters, and that it round-trips exactly."""
-    client = TestClient(app)
+    client = TestClient(app, headers=AUTH_HEADERS)
     payload = "<img src=x onerror=alert(1)>Compare vector databases and knowledge graphs"
     resp = client.post("/research", json={"query": payload})
     assert resp.status_code == 202

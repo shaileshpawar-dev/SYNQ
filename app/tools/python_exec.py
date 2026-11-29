@@ -13,10 +13,20 @@ pattern as this codebase's other environment-dependent adapters):
   - Import allowlist: the submitted code is parsed with `ast` inside the
     child *before* execution; only a fixed set of safe stdlib modules
     (math, statistics, json, re, itertools, collections, decimal,
-    fractions, random) may be imported, and dunder attribute access
-    (`__class__`, `__globals__`, `__subclasses__`, ...) — the standard
-    route to sandbox escapes in restricted-exec setups — is rejected
-    outright, along with exec/eval/compile/__import__/open/input.
+    fractions, random) may be imported, and nothing is pre-imported into
+    the code's globals. Every underscore-prefixed attribute access
+    (`__class__`, `__globals__`, and single-underscore module internals
+    such as `collections._sys`, which reach `os`) is rejected outright,
+    as are `.format`/`.format_map` (format strings can traverse
+    attributes) and exec/eval/compile/__import__/open/input/getattr.
+  - This is not an OS-level sandbox and must not be exposed to untrusted
+    input: the checks above are language-level only, and language-level
+    Python sandboxes are known to be bypassable. A Phase 1 review found
+    working escapes after the underscore fix (`statistics.sys.modules`,
+    `re.enum.sys`, a generator `gi_frame.f_back.f_globals` walk); those
+    are now blocked too, but more may exist. So the tool is **not
+    registered** in build_default_registry (no agent uses it), and the
+    child runs with an empty environment so it can't read API keys.
   - No filesystem access: `open` is not in the restricted builtins.
   - No network access: no network-capable module is on the allowlist,
     so user code cannot import one — but this is enforced by import
@@ -34,6 +44,7 @@ pattern as this codebase's other environment-dependent adapters):
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -47,6 +58,14 @@ import ast, builtins, contextlib, io, json, sys
 SAFE_MODULES = {"math", "statistics", "json", "re", "itertools", "collections", "decimal", "fractions", "random"}
 FORBIDDEN_NAMES = {"exec", "eval", "compile", "__import__", "open", "input",
                     "globals", "locals", "vars", "getattr", "setattr", "delattr", "breakpoint"}
+# .format/.format_map traverse attributes from inside a format string;
+# sys/os/modules/builtins are re-exported publicly by allowlisted modules
+# (statistics.sys, re.enum.sys, fractions.sys); frame/code/traceback
+# attributes walk from a generator back to the runner's own globals.
+FORBIDDEN_ATTRS = {"format", "format_map", "sys", "os", "modules", "builtins",
+                   "gi_frame", "gi_code", "gi_yieldfrom", "cr_frame", "cr_code", "cr_await",
+                   "ag_frame", "ag_code", "f_back", "f_globals", "f_locals", "f_builtins",
+                   "f_code", "tb_frame", "tb_next", "co_consts"}
 ALLOWED_BUILTINS = ["abs", "min", "max", "sum", "len", "range", "round", "sorted", "reversed",
                      "list", "dict", "set", "tuple", "str", "int", "float", "bool", "complex",
                      "enumerate", "zip", "map", "filter", "print", "any", "all", "pow", "divmod",
@@ -71,8 +90,13 @@ def _check(tree):
                     raise ValueError(f"import of '{n}' is not permitted in this sandbox")
         if isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
             raise ValueError(f"use of '{node.id}' is not permitted in this sandbox")
-        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            raise ValueError(f"access to '{node.attr}' is not permitted in this sandbox")
+        if isinstance(node, ast.Attribute):
+            # Any underscore-prefixed attribute, not only dunders: module
+            # internals such as collections._sys / random._os reach os.
+            if node.attr.startswith("_"):
+                raise ValueError(f"access to '{node.attr}' is not permitted in this sandbox")
+            if node.attr in FORBIDDEN_ATTRS:
+                raise ValueError(f"use of '.{node.attr}' is not permitted in this sandbox")
 
 def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     top = name.split(".")[0]
@@ -87,9 +111,9 @@ try:
     _check(tree)
     safe_builtins = {name: getattr(builtins, name) for name in ALLOWED_BUILTINS if hasattr(builtins, name)}
     safe_builtins["__import__"] = _safe_import
+    # Modules are deliberately NOT pre-injected: code must import them
+    # through _safe_import, so only the allowlist is ever reachable.
     g = {"__builtins__": safe_builtins}
-    for mod_name in SAFE_MODULES:
-        g[mod_name] = __import__(mod_name)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         exec(compile(tree, "<synq_python_tool>", "exec"), g, g)
@@ -106,13 +130,19 @@ print(json.dumps(out))
 '''
 
 
+def _child_env() -> dict[str, str]:
+    return {k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}
+
+
 class PythonExecuteTool(Tool):
     name = "python_execute"
     description = ("Runs Python for numerical/statistical computation in a sandboxed "
                     "subprocess: stdlib-only (math/statistics/json/re/itertools/collections/"
                     "decimal/fractions/random), no filesystem/network/subprocess access, no "
-                    "eval/exec/dunder access. Assign to a variable named `result` to return a "
-                    "value; anything printed is also captured.")
+                    "eval/exec/underscore-attribute access; import modules explicitly. Assign "
+                    "to a variable named `result` to return a value; anything printed is also "
+                    "captured. This is not an OS-level sandbox and must not be exposed to "
+                    "untrusted input.")
     safety = ToolSafety.RESTRICTED
     timeout_s = 8.0
 
@@ -129,6 +159,10 @@ class PythonExecuteTool(Tool):
                 [sys.executable, "-I", "-S", "-c", _RUNNER_SRC],
                 input=tool_input.code, capture_output=True, text=True,
                 timeout=self.timeout_s,
+                # Never let the child inherit the parent's environment
+                # (provider keys, SYNQ_* API keys). Windows needs SYSTEMROOT
+                # for the interpreter to start; nothing else is passed.
+                env=_child_env(),
             )
         except subprocess.TimeoutExpired as e:
             raise ToolError(ToolErrorCategory.TIMEOUT,

@@ -127,12 +127,22 @@ class ReasoningOutput(BaseModel):
     recommendation: str = ""
     recommendation_rationale: str = ""
     model_used: str = ""  # which LLM/adapter actually produced this
+    provider_error: str | None = None
 
 
 class VerificationResult(BaseModel):
     all_claims_supported: bool
     unsupported_claims: list[str] = Field(default_factory=list)
     notes: str = ""
+    # #8: "llm_entailment" (a real model judged each claim against the
+    # evidence) or "heuristic_keyword" (token overlap only — consistent with
+    # the evidence at best, never "verified").
+    verification_method: str = "heuristic_keyword"
+    llm_error: str | None = None
+    partial_claims: list[str] = Field(default_factory=list)  # llm_entailment only
+    # Phase 2b: there was nothing to check. all_claims_supported is False in
+    # that case, so no consumer can mistake an empty run for a passed one.
+    no_claims: bool = False
 
 
 class ReflectionResult(BaseModel):
@@ -205,7 +215,12 @@ class PipelineState(BaseModel):
 
     intent: Intent | None = None
     plan: ResearchPlan | None = None
-    agent_results: list[AgentResult] = Field(default_factory=list)
+    agent_results: list[AgentResult] = Field(default_factory=list)  # latest attempt only (#22)
+    # One entry per agent attempt (first run + each verification retry):
+    # {"attempt", "query", "agents": [{agent, success, evidence_count}], "evidence_count"}.
+    agent_attempts: list[dict] = Field(default_factory=list)
+    agent_query: str = ""  # the search query the latest attempt actually used
+    relevance_stats: dict | None = None  # #7: method, threshold, kept/dropped counts — see app/core/relevance.py
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     retrieved_memories: list[SemanticMemory] = Field(default_factory=list)
     semantic_memories_consolidated: int = 0

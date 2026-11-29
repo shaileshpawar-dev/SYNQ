@@ -113,7 +113,11 @@ def test_full_pipeline_tot_debate_cumulative_usage_exceeds_last_call_alone():
 
     with patch("app.core.graph.get_llm", return_value=llm):
         from app.core.graph import run_pipeline
-        state = run_pipeline("Compare vector databases and knowledge graphs for RAG, and recommend one")
+        # Phase 2 (#7): the old question reached Tree-of-Thoughts only because
+        # off-topic seed evidence formed extra clusters; with relevance filtering
+        # it has one relevant cluster, so the test uses an on-topic question
+        # that genuinely has 2+ relevant evidence clusters.
+        state = run_pipeline("Compare episodic vector memory and knowledge graph memory for agents, and recommend one")
 
     assert state.reasoning_strategy == "tree_of_thoughts+debate"
     assert len(state.llm_calls) >= 2  # at minimum some branches + debate
@@ -145,7 +149,11 @@ def test_verification_retry_accumulates_across_multiple_node_reason_invocations(
 
     with patch("app.core.graph.get_llm", return_value=llm):
         from app.core.graph import run_pipeline
-        state = run_pipeline("Compare vector databases and knowledge graphs for RAG, and recommend one")
+        # Phase 2 (#7): the old question reached Tree-of-Thoughts only because
+        # off-topic seed evidence formed extra clusters; with relevance filtering
+        # it has one relevant cluster, so the test uses an on-topic question
+        # that genuinely has 2+ relevant evidence clusters.
+        state = run_pipeline("Compare episodic vector memory and knowledge graph memory for agents, and recommend one")
 
     assert len(state.llm_calls) == llm._n  # every real call made ended up recorded exactly once
     assert sum(c.input_tokens for c in state.llm_calls) == 100 * llm._n

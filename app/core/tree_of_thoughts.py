@@ -164,6 +164,7 @@ def debate(
             comparison_table=leading.comparison_table, claims=leading.claims,
             recommendation=leading.recommendation, recommendation_rationale=rationale,
             model_used=leading.model_used,
+            provider_error=leading.provider_error,
         ), stats
 
     system = (
@@ -186,6 +187,7 @@ def debate(
         "Judge: produce the final rationale, hedged appropriately if the "
         "AGAINST stance raised a real evidence gap."
     )
+    provider_err = leading.provider_error
     try:
         raw = llm.complete(system, prompt, max_tokens=800)
         match = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -205,9 +207,14 @@ def debate(
             run_id or "unknown", llm.name, type(e).__name__, str(e)[:300],
         )
         final_rationale = leading.recommendation_rationale + " [debate pass failed; original rationale kept]"
+        if not provider_err:
+            sanitized = re.sub(r"(key|api_key|token|auth)=([a-zA-Z0-9_\-]+)", r"\1=REDACTED", str(e), flags=re.IGNORECASE)
+            sanitized = re.sub(r"(Bearer\s+)[a-zA-Z0-9_\-\.]+", r"\1REDACTED", sanitized, flags=re.IGNORECASE)
+            provider_err = f"Debate: {type(e).__name__}: {sanitized}"
 
     return ReasoningOutput(
         comparison_table=leading.comparison_table, claims=leading.claims,
         recommendation=leading.recommendation, recommendation_rationale=final_rationale,
         model_used=leading.model_used,
+        provider_error=provider_err,
     ), stats

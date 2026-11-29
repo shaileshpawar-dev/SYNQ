@@ -42,7 +42,9 @@ from app.core import (
     planner,
     reasoning,
     reflection,
+    relevance,
     report,
+    retry_query,
     tree_of_thoughts,
     verification,
 )
@@ -71,12 +73,16 @@ def timed_node(name: str):
 
 
 def _ensure_corpus_seeded(store, graph) -> None:
-    # Idempotent-ish for the demo: only seed if the store looks empty.
+    # Seed vector store if empty
     if not store.search("memory", k=1):
         for doc in SEED_DOCS:
             store.add(doc["id"], doc["text"], {"title": doc["title"], "source_type": doc["source_type"]})
-            graph.add_doc(doc["id"], doc["title"], doc["text"], doc["source_type"])
         store.persist()
+
+    # Seed graph store independently if empty (e.g. in-memory graph after server restart)
+    if hasattr(graph, "is_empty") and graph.is_empty():
+        for doc in SEED_DOCS:
+            graph.add_doc(doc["id"], doc["title"], doc["text"], doc["source_type"])
 
 
 def node_intent(state: PipelineState) -> dict:
@@ -106,6 +112,14 @@ def node_plan(state: PipelineState) -> dict:
 node_plan = timed_node("plan")(node_plan)
 
 
+def _next_search_query(state: PipelineState) -> str:
+    """First attempt: the user's query. A retry: the query augmented with
+    key terms from the claims verification could not support (#22)."""
+    if not state.agent_attempts or state.verification is None:
+        return state.query
+    return retry_query.augment_query(state.query, state.verification.unsupported_claims)
+
+
 def node_run_agents(state: PipelineState) -> dict:
     store = get_vector_store()
     graph_store = get_graph_store()
@@ -124,21 +138,42 @@ def node_run_agents(state: PipelineState) -> dict:
         "websearch_agent": WebSearchAgent(),
     }
     gather_tasks = [t for t in state.plan.subtasks if t.assigned_agent in agents]
+    search_query = _next_search_query(state)
 
     async def _run_all():
         return await asyncio.gather(*[
-            agents[t.assigned_agent].run(t, state.query, registry, state.run_id) for t in gather_tasks
+            agents[t.assigned_agent].run(t, search_query, registry, state.run_id) for t in gather_tasks
         ])
 
     results: list[AgentResult] = asyncio.run(_run_all())
-    return {"agent_results": state.agent_results + results,
+    attempt = {
+        "attempt": len(state.agent_attempts) + 1,
+        "query": search_query,
+        "agents": [{"agent": r.agent_name, "success": r.success, "evidence_count": len(r.evidence)}
+                   for r in results],
+        "evidence_count": sum(len(r.evidence) for r in results if r.success),
+    }
+    # A retry REPLACES agent_results (#22): appending re-added identical
+    # evidence on every loop. Tool calls still accumulate for the trace.
+    return {"agent_results": results,
+            "agent_attempts": state.agent_attempts + [attempt],
+            "agent_query": search_query,
             "tool_calls": state.tool_calls + registry.call_log}
 node_run_agents = timed_node("run_agents")(node_run_agents)
 
 
 def node_fuse(state: PipelineState) -> dict:
-    fused = fusion.fuse(state.query, state.agent_results)
-    return {"fused_knowledge": fused}
+    # #7: drop evidence that isn't relevant to the user's question before it
+    # can be clustered, corroborated or cited. Scored against the original
+    # query (not a retry's augmented one) so retries can't widen the topic.
+    llm = get_llm()
+    before = _call_log_len(llm)
+    relevant, stats = relevance.filter_agent_results(state.query, state.agent_results, llm=llm)
+    fused = fusion.fuse(state.query, relevant)
+    # The batched relevance check is a real LLM call: account for it.
+    llm_calls = _calls_in_range(llm, before, _call_log_len(llm), "relevance")
+    return {"fused_knowledge": fused, "relevance_stats": stats,
+            "llm_calls": state.llm_calls + llm_calls}
 node_fuse = timed_node("fuse")(node_fuse)
 
 
@@ -211,16 +246,25 @@ node_reason = timed_node("reason")(node_reason)
 
 
 def node_verify(state: PipelineState) -> dict:
-    result = verification.verify(state.reasoning, state.fused_knowledge)
-    return {"verification": result}
+    llm = get_llm()
+    before = _call_log_len(llm)
+    result = verification.verify(state.reasoning, state.fused_knowledge, llm=llm)
+    llm_calls = _calls_in_range(llm, before, _call_log_len(llm), "verification")
+    return {"verification": result, "llm_calls": state.llm_calls + llm_calls}
 node_verify = timed_node("verify")(node_verify)
 
 
 def route_after_verify(state: PipelineState) -> str:
-    if state.verification.all_claims_supported:
-        return "reflect"
+    if state.verification.all_claims_supported or state.verification.no_claims:
+        return "reflect"  # no_claims: nothing failed, so there is nothing to retry for
     if state.verification_loops >= MAX_VERIFICATION_LOOPS:
         return "reflect"  # give up gracefully, reflection will flag the gap
+    # A retry must change something (#22): if the augmented query is the
+    # same as the one the last attempt used, re-running deterministic
+    # agents can only reproduce the same evidence.
+    next_query = retry_query.augment_query(state.query, state.verification.unsupported_claims)
+    if next_query == state.agent_query or next_query in {a["query"] for a in state.agent_attempts}:
+        return "reflect"
     return "retry"
 
 
@@ -231,7 +275,10 @@ node_bump_loop = timed_node("bump_loop")(node_bump_loop)
 
 def node_reflect(state: PipelineState) -> dict:
     result = reflection.reflect(
-        state.reasoning, state.fused_knowledge, state.verification.all_claims_supported
+        state.reasoning, state.fused_knowledge, state.verification.all_claims_supported,
+        unverified_claims=len(state.verification.unsupported_claims),
+        recommendation_requested=state.intent.requires_recommendation,
+        no_claims=state.verification.no_claims,
     )
     return {"reflection": result}
 node_reflect = timed_node("reflect")(node_reflect)
@@ -272,7 +319,7 @@ def node_report(state: PipelineState) -> dict:
     md = report.build_report(
         state.run_id, state.query, state.verification_loops,
         state.fused_knowledge, state.reasoning, state.verification, state.reflection,
-        state.reasoning_strategy,
+        state.reasoning_strategy, relevance_stats=state.relevance_stats,
     )
     total_latency_ms = sum(state.node_timings_ms.values())
     eval_scores, eval_breakdown = evaluation.evaluate(

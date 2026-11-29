@@ -10,6 +10,7 @@ from app.tools.base import Tool, ToolSafety
 
 class _Related(BaseModel):
     title: str
+    summary: str = ""  # the linked document's own first sentence (#24)
     via_keyword: str
     hop_count: int
 
@@ -34,5 +35,6 @@ class GraphSearchTool(Tool):
     async def _run(self, tool_input: "GraphSearchTool.Input") -> "GraphSearchTool.Output":
         related = self.graph.related(tool_input.query, depth=tool_input.depth, limit=tool_input.limit)
         return GraphSearchTool.Output(
-            related=[_Related(title=r["title"], via_keyword=r["via_keyword"], hop_count=r["hop_count"]) for r in related]
+            related=[_Related(title=r["title"], summary=r.get("summary") or "", via_keyword=r["via_keyword"],
+                              hop_count=r["hop_count"]) for r in related]
         )

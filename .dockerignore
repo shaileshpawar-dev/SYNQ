@@ -11,5 +11,15 @@ __pycache__/
 .ruff_cache/
 data/
 .env
-infra/.terraform/
-infra/.terraform.lock.hcl
+.env.*
+!.env.example
+infra/
+*.tfstate*
+*.tfvars*
+*.tfplan
+*.pem
+*.key
+credentials*
+tests/
+scripts/
+*.log
