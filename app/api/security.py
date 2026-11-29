@@ -188,17 +188,32 @@ def max_concurrent_jobs() -> int:
 
 class SlidingWindowLimiter:
     """In-memory, per-process sliding-window limiter. With several ECS tasks
-    each task enforces its own window (documented in the README)."""
+    each task enforces its own window (documented in the README).
+
+    Once per window, every client whose hits have all expired is dropped.
+    Checking only the calling client would never drop one that doesn't
+    come back, so memory would grow with every IP ever seen."""
 
     def __init__(self) -> None:
         self._hits: dict[str, deque[float]] = {}
+        self._last_sweep: float | None = None
         self._lock = threading.Lock()
+
+    def _sweep(self, window_s: float, now: float) -> None:
+        if self._last_sweep is None:
+            self._last_sweep = now
+        if now - self._last_sweep < window_s:
+            return
+        self._last_sweep = now
+        # Hits are in time order, so the last one tells whether all expired.
+        self._hits = {k: hits for k, hits in self._hits.items() if hits and hits[-1] > now - window_s}
 
     def hit(self, key: str, limit: int, window_s: float, now: float | None = None) -> float | None:
         """Records a hit for `key` if allowed. Returns None when allowed, or
         the number of seconds until the next hit would be allowed."""
         now = time.monotonic() if now is None else now
         with self._lock:
+            self._sweep(window_s, now)
             hits = self._hits.setdefault(key, deque())
             while hits and hits[0] <= now - window_s:
                 hits.popleft()
@@ -210,6 +225,7 @@ class SlidingWindowLimiter:
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+            self._last_sweep = None
 
 
 run_creation_limiter = SlidingWindowLimiter()

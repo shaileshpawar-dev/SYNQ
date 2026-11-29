@@ -316,3 +316,23 @@ def test_named_key_parsing():
 def test_dashboard_sends_the_key_on_reads():
     from app.api.dashboard import DASHBOARD_HTML
     assert "fetch(path, { headers: withApiKey({}) })" in DASHBOARD_HTML
+
+
+# --- Phase 2b item 5: the limiter forgets idle clients ------------------------------
+
+def test_limiter_evicts_clients_that_never_come_back():
+    limiter = security.SlidingWindowLimiter()
+    for i in range(500):
+        limiter.hit(f"203.0.113.{i}", 5, 10.0, now=100.0)
+    assert len(limiter._hits) == 500
+    limiter.hit("198.51.100.1", 5, 10.0, now=111.0)  # a different client, one window later
+    assert set(limiter._hits) == {"198.51.100.1"}
+
+
+def test_limiter_eviction_never_frees_a_client_still_inside_its_window():
+    limiter = security.SlidingWindowLimiter()
+    limiter.hit("idle", 1, 10.0, now=100.0)
+    limiter.hit("busy", 1, 10.0, now=108.0)
+    limiter.hit("other", 1, 10.0, now=111.0)  # sweeps: "idle" has expired, "busy" has not
+    assert set(limiter._hits) == {"busy", "other"}
+    assert limiter.hit("busy", 1, 10.0, now=112.0) == pytest.approx(6.0)
