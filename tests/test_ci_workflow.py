@@ -218,3 +218,8 @@ def test_ci_comment_and_readme_list_every_ci_setting(wf, raw):
     for name in used:
         assert re.search(rf"\b{name}\b", comment), f"{name} missing from the ci.yml comment"
         assert f"`{name}`" in section, f"{name} missing from the README"
+
+
+def test_ruff_is_pinned_so_ci_and_local_lint_agree():
+    """Phase 2b item 5: an older Ruff flags I001 in app/api/main.py."""
+    assert re.search(r"^ruff==0\.17\.6$", _read("requirements-dev.txt"), re.M)
