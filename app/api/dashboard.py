@@ -1155,6 +1155,7 @@ function isVerified(v) {
 }
 function verificationLabel(v, kind) {
   const flagged = (v.unsupported_claims || []).length;
+  if (v.no_claims) return 'No claims to check';
   if (!v.all_claims_supported) return kind === 'chip' ? `${flagged} flagged` : `${flagged} Claim(s) Flagged`;
   if (isVerified(v)) return kind === 'chip' ? 'Verified' : 'All Claims Verified';
   return 'Consistent with evidence (heuristic)';

@@ -166,7 +166,10 @@ def test_verification_handles_empty_claims_safely():
     )
     reasoning = ReasoningOutput(claims=[], model_used="test")
     result = verify(reasoning, fused)
-    assert result.all_claims_supported is True
+    # Phase 2b item 4: "nothing to check" used to count as "all supported",
+    # which raised confidence on empty runs. It is now its own state.
+    assert result.all_claims_supported is False
+    assert result.no_claims is True
     assert len(result.unsupported_claims) == 0
 
 

@@ -255,8 +255,8 @@ node_verify = timed_node("verify")(node_verify)
 
 
 def route_after_verify(state: PipelineState) -> str:
-    if state.verification.all_claims_supported:
-        return "reflect"
+    if state.verification.all_claims_supported or state.verification.no_claims:
+        return "reflect"  # no_claims: nothing failed, so there is nothing to retry for
     if state.verification_loops >= MAX_VERIFICATION_LOOPS:
         return "reflect"  # give up gracefully, reflection will flag the gap
     # A retry must change something (#22): if the augmented query is the
@@ -278,6 +278,7 @@ def node_reflect(state: PipelineState) -> dict:
         state.reasoning, state.fused_knowledge, state.verification.all_claims_supported,
         unverified_claims=len(state.verification.unsupported_claims),
         recommendation_requested=state.intent.requires_recommendation,
+        no_claims=state.verification.no_claims,
     )
     return {"reflection": result}
 node_reflect = timed_node("reflect")(node_reflect)

@@ -140,6 +140,9 @@ class VerificationResult(BaseModel):
     verification_method: str = "heuristic_keyword"
     llm_error: str | None = None
     partial_claims: list[str] = Field(default_factory=list)  # llm_entailment only
+    # Phase 2b: there was nothing to check. all_claims_supported is False in
+    # that case, so no consumer can mistake an empty run for a passed one.
+    no_claims: bool = False
 
 
 class ReflectionResult(BaseModel):

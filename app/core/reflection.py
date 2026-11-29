@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from app.core.models import FusedKnowledge, ReasoningOutput, ReflectionResult
 
+MAX_CONFIDENCE_WITHOUT_EVIDENCE = 0.1
+
 
 def _no_recommendation_gap(reasoning: ReasoningOutput, citation_count: int, requested: bool) -> str:
     """Why there is no recommendation: nobody asked, or it was withheld."""
@@ -19,13 +21,17 @@ def _no_recommendation_gap(reasoning: ReasoningOutput, citation_count: int, requ
 
 
 def reflect(reasoning: ReasoningOutput, fused: FusedKnowledge, verification_passed: bool,
-            unverified_claims: int = 0, recommendation_requested: bool = False) -> ReflectionResult:
+            unverified_claims: int = 0, recommendation_requested: bool = False,
+            no_claims: bool = False) -> ReflectionResult:
     improvements = []
     gaps = []
     citation_count = sum(len(v) for v in fused.clusters.values())
 
-    # #25: a failed verification is a gap, never silently ignored.
-    if not verification_passed:
+    # #25: a failed verification is a gap, never silently ignored. Having
+    # no claims is neither a pass nor a failure, so it gets its own gap.
+    if no_claims:
+        gaps.append("There were no claims to check, so nothing in this report was verified.")
+    elif not verification_passed:
         n = unverified_claims or len(reasoning.claims) or 1
         gaps.append(f"{n} claim{'s' if n != 1 else ''} could not be verified against the retrieved evidence.")
 
@@ -54,9 +60,11 @@ def reflect(reasoning: ReasoningOutput, fused: FusedKnowledge, verification_pass
         improvements.append(f"Backed by {citation_count} distinct pieces of retrieved evidence across sources.")
 
     base_confidence = 0.55
-    base_confidence += 0.1 if verification_passed else -0.15
+    base_confidence += 0.1 if verification_passed and not no_claims else -0.15
     base_confidence += 0.05 * min(len(fused.agreements), 3)
     base_confidence -= 0.05 * len(gaps)
     final_confidence = max(0.1, min(0.95, round(base_confidence, 2)))
+    if citation_count == 0:
+        final_confidence = min(final_confidence, MAX_CONFIDENCE_WITHOUT_EVIDENCE)
 
     return ReflectionResult(improvements_made=improvements, remaining_gaps=gaps, final_confidence=final_confidence)

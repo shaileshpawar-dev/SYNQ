@@ -80,7 +80,9 @@ def build_report(run_id: str, query: str, verification_loops: int, fused: FusedK
         lines.append("")
 
     lines.append("## Verification\n")
-    if verification.verification_method == "llm_entailment":
+    if verification.no_claims:
+        pass  # the note below says "No claims to check."; a yes/no would mislead
+    elif verification.verification_method == "llm_entailment":
         lines.append("- Method: LLM entailment check (each claim judged against the evidence)")
         lines.append(f"- All claims verified against the evidence: **{verification.all_claims_supported}**")
         if verification.partial_claims:

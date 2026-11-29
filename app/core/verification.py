@@ -91,9 +91,10 @@ def _heuristic(reasoning: ReasoningOutput, fused: FusedKnowledge) -> Verificatio
 
     if not reasoning.claims:
         return VerificationResult(
-            all_claims_supported=True,
+            all_claims_supported=False,
+            no_claims=True,
             unsupported_claims=[],
-            notes="No reasoning claims to verify.",
+            notes="No claims to check.",
             verification_method=HEURISTIC_KEYWORD,
         )
 
