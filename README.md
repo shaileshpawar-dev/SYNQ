@@ -420,6 +420,55 @@ anywhere in the account and no `NEO4J_URI` wired up. The first real
 `"networkx"`, exactly matching the pattern the other backends already
 used — the bug was the inconsistency, not the choice of backend.
 
+### Deploying from CI
+
+The manual deploy jobs in `.github/workflows/ci.yml` can't see your local
+`terraform.tfvars`. They pass **every** variable in `infra/main.tf`,
+because one left out would put production back on its default (for
+example SQLite instead of Postgres). There are no fallbacks: if a
+required setting is empty, the `plan` job stops before it touches AWS
+and names what's missing. Set these to match what production runs today:
+
+| Setting | Kind | Holds |
+| --- | --- | --- |
+| `AWS_ROLE_ARN` | secret | Role the jobs assume through OIDC |
+| `ECR_REPOSITORY` | secret | Full repository URI; the plan adds the image digest to make `container_image` |
+| `TFPLAN_PASSPHRASE` | secret | Encrypts the saved plan |
+| `TF_VAR_vpc_id` | secret | VPC id |
+| `TF_VAR_vpc_subnet_ids` | secret | JSON list, e.g. `["subnet-a","subnet-b"]` |
+| `TF_VAR_db_subnet_group_subnet_ids` | secret | JSON list |
+| `TF_VAR_anthropic_api_key` | secret | Anthropic key |
+| `TF_VAR_synq_api_keys` | secret | Named user keys (`name:key,...`) |
+| `TF_VAR_synq_admin_api_key` | secret | Admin key |
+| `TF_VAR_rds_master_password` | secret | The real RDS password |
+| `TF_VAR_gemini_api_key` | secret, optional | Required when `llm_backend` is `gemini` |
+| `TF_VAR_postgres_dsn` | secret, optional | Overrides the generated `postgres_dsn` |
+| `TF_VAR_llm_backend` | variable | `anthropic`, `gemini` or `bedrock` |
+| `TF_VAR_gemini_model` | variable | e.g. `gemini-3.6-flash` |
+| `TF_VAR_vector_store_backend` | variable | `faiss` or `pgvector` |
+| `TF_VAR_memory_store_backend` | variable | `sqlite` or `postgres` |
+| `TF_VAR_graph_store_backend` | variable | `networkx` |
+| `TF_VAR_job_store_backend` | variable | `sqlite` or `postgres` |
+| `TF_VAR_trace_store_backend` | variable | `sqlite` or `postgres` |
+| `TF_VAR_min_capacity` | variable | Minimum ECS tasks (Terraform default 1) |
+| `TF_VAR_max_capacity` | variable | Maximum ECS tasks (Terraform default 4) |
+| `TF_VAR_domain_name` | variable, optional | HTTPS domain. **If production uses one, leaving `domain_name` blank removes HTTPS** |
+| `TF_VAR_route53_zone_id` | variable, optional | Required when `domain_name` is set |
+
+A blank optional setting can't be told apart from a forgotten one, so
+check the plan for those before you approve it.
+
+- Put the variables on a GitHub environment named `production-plan`, with
+  **no** required reviewers. Environment variables only reach jobs that
+  name that environment.
+- Create a second environment, `production`, **with** required reviewers.
+  It gates the `apply` job, after you've read the plan.
+- A job that names an environment has the OIDC subject
+  `repo:<owner>/<repo>:environment:<name>`. The AWS role's trust policy
+  must allow both environments, plus the branch subject that
+  `build-push` uses.
+- The jobs refuse to run until `infra/backend.tf` exists (remote state).
+
 ### Bedrock: correctly wired, blocked by account-level access
 
 Getting live Claude-via-Bedrock inference working on this deployment

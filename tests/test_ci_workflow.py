@@ -4,6 +4,7 @@ tests hermetically, and deploys only a reviewed, saved plan by digest."""
 from __future__ import annotations
 
 import os
+import re
 
 import pytest
 
@@ -66,9 +67,16 @@ def test_plan_is_uploaded_as_encrypted_short_lived_artifact(wf):
 
 
 def test_deploy_uses_image_digest(wf):
-    assert wf["jobs"]["plan"]["env"]["TF_VAR_container_image"] == "${{ needs.build-push.outputs.image }}"
+    # Phase 2b: only the bare digest crosses jobs. The old output held the
+    # whole image reference, which contains the ECR_REPOSITORY secret, and
+    # GitHub drops any job output containing a secret: the plan would have
+    # received an empty container_image.
+    assert wf["jobs"]["build-push"]["outputs"] == {"digest": "${{ steps.push.outputs.digest }}"}
+    assert (wf["jobs"]["plan"]["env"]["TF_VAR_container_image"]
+            == "${{ secrets.ECR_REPOSITORY }}@${{ needs.build-push.outputs.digest }}")
     push_run = next(s for s in wf["jobs"]["build-push"]["steps"] if s.get("id") == "push")["run"]
-    assert "RepoDigests" in push_run and "@sha256:" in push_run
+    assert "RepoDigests" in push_run and "sha256:" in push_run
+    assert 'echo "digest=$digest"' in push_run and "image=$image" not in push_run
 
 
 def test_deploy_is_manual_only(wf):
@@ -116,3 +124,97 @@ def test_ci_requires_pgserver_so_postgres_tests_cannot_skip(wf):
     assert test_step["env"]["SYNQ_REQUIRE_PGSERVER"] == "1"
     with open(os.path.join(os.path.dirname(CI), "..", "..", "requirements-dev.txt"), encoding="utf-8") as f:
         assert "pgserver" in f.read()
+
+
+# --- Phase 2b item 1: a CI deploy must not revert production settings -------------
+
+ROOT = os.path.dirname(os.path.dirname(__file__))
+
+
+def _read(*parts: str) -> str:
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+def _tf_variables() -> dict[str, dict]:
+    """Every variable in infra/main.tf -> {"default": str | None, "sensitive": bool}."""
+    found = {}
+    for name, body in re.findall(r'^variable "(\w+)" \{\n(.*?)^\}', _read("infra", "main.tf"), re.S | re.M):
+        default = re.search(r"^  default\s*=\s*(\S+)", body, re.M)
+        found[name] = {"default": default.group(1) if default else None,
+                       "sensitive": bool(re.search(r"^  sensitive\s*=\s*true", body, re.M))}
+    return found
+
+
+def _plan_tf_vars(wf) -> dict[str, str]:
+    return {k.removeprefix("TF_VAR_"): v for k, v in wf["jobs"]["plan"]["env"].items() if k.startswith("TF_VAR_")}
+
+
+def test_terraform_variable_parser_sees_every_variable():
+    """Guards the tests below against a parser that silently finds nothing."""
+    variables = _tf_variables()
+    assert len(variables) == _read("infra", "main.tf").count('\nvariable "') > 15
+    assert variables["container_image"]["default"] is None
+    assert variables["gemini_api_key"] == {"default": '""', "sensitive": True}
+
+
+def test_plan_passes_every_required_or_documented_variable(wf):
+    variables = _tf_variables()
+    readme = _read("README.md")
+    required = {name for name, v in variables.items() if v["default"] is None}
+    documented = {name for name in variables if re.search(rf"`[^`\n]*\b{name}\b[^`\n]*`", readme)}
+    assert {"gemini_api_key", "llm_backend", "job_store_backend", "domain_name"} <= documented
+    assert (required | documented) - set(_plan_tf_vars(wf)) == set()
+
+
+def test_plan_passes_every_terraform_variable_and_no_unknown_one(wf):
+    """Stricter: a setting kept only in a local tfvars file would be reverted too."""
+    assert set(_plan_tf_vars(wf)) == set(_tf_variables())
+
+
+def test_sensitive_variables_come_from_secrets_and_never_from_vars(wf):
+    passed = _plan_tf_vars(wf)
+    for name, v in _tf_variables().items():
+        if v["sensitive"]:
+            assert passed[name] == f"${{{{ secrets.TF_VAR_{name} }}}}"
+
+
+def test_no_fallback_can_silently_replace_a_missing_setting(wf):
+    assert not [k for k, v in _plan_tf_vars(wf).items() if "||" in v]
+
+
+def test_plan_job_can_read_environment_variables_without_waiting_for_approval(wf):
+    """Environment-level vars.* only reach a job that names the environment;
+    'production' would ask for approval before a plan exists to review."""
+    assert any("vars." in v for v in _plan_tf_vars(wf).values())
+    assert wf["jobs"]["plan"]["environment"] == "production-plan"
+
+
+def test_plan_stops_on_missing_settings_before_touching_aws(wf):
+    """An unset secrets.X / vars.X is an empty string, and TF_VAR_x="" would
+    override the Terraform default. Only optional features may be blank."""
+    steps = wf["jobs"]["plan"]["steps"]
+    guard = next(s for s in steps if s.get("name") == "Require every production setting")
+    assert steps.index(guard) < next(i for i, s in enumerate(steps) if "aws-actions/" in str(s.get("uses")))
+    assert "exit 1" in guard["run"]
+    required_block = guard["run"][guard["run"].index("for name in"):guard["run"].index("; do")]
+    always_required = set(re.findall(r"TF_VAR_(\w+)", required_block))
+    may_be_blank = {"gemini_api_key", "postgres_dsn", "domain_name", "route53_zone_id"}
+    variables = _tf_variables()
+    assert all(variables[name]["default"] == '""' for name in may_be_blank)
+    assert always_required == set(variables) - may_be_blank
+    # A blank key/zone is only allowed while the feature that needs it is off.
+    rest = guard["run"][guard["run"].index("; do"):]
+    assert {"llm_backend", "gemini_api_key", "domain_name", "route53_zone_id"} <= set(re.findall(r"TF_VAR_(\w+)", rest))
+
+
+def test_ci_comment_and_readme_list_every_ci_setting(wf, raw):
+    comment = raw[raw.index("# Deploy — manual only"):raw.index("\n  build-push:")]
+    readme = _read("README.md")
+    section = readme[readme.index("### Deploying from CI"):]
+    section = section[:section.index("\n## ")]
+    used = set(re.findall(r"(?:secrets|vars)\.(\w+)", yaml.safe_dump(wf["jobs"]["plan"], width=1000)))
+    assert len(used) > 15
+    for name in used:
+        assert re.search(rf"\b{name}\b", comment), f"{name} missing from the ci.yml comment"
+        assert f"`{name}`" in section, f"{name} missing from the README"
