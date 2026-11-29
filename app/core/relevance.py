@@ -19,13 +19,19 @@ question was recommended "Memory / Long Term").
         (claim + source detail), fitted on just this query's items, and
       * weighted coverage: the share of the query's terms found in the
         text, where a generic term counts GENERIC_WEIGHT of a specific one.
+  - Corpus coverage (phase 2b): items from SEED_SOURCES are eligible only
+    when the built-in corpus covers more than half of the question's
+    specific terms. "How much memory does Postgres need?" matches
+    "memory", but the corpus says nothing about Postgres, so a single
+    shared word isn't evidence that the question is about agent memory.
+
     Terms are compared as light stems (plurals, -ing/-ed), with hyphenated
     words split. GraphRAG's "(graph path via '<word>' ...)" provenance is
     ignored because it only quotes the question back.
 
-    Known limit: this is word matching. A word that is specific in general
-    but has another meaning in the seed corpus ("memory", "agent") still
-    matches; only the LLM check below can tell those apart.
+    Known limit: this is word matching. A question whose only specific
+    words are ones the corpus also uses ("memory") still matches; only the
+    LLM check below can tell those meanings apart.
   - When a real LLM is active, one batched LLM check then runs over the
     items that passed (JSON verdict + reason per evidence id). On any LLM
     error the lexical result is kept and the error is recorded.
@@ -40,10 +46,12 @@ import json
 import logging
 import os
 import re
+from functools import lru_cache
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from app.core.models import AgentResult, Evidence
+from app.core.seed_corpus import SEED_DOCS
 
 logger = logging.getLogger(__name__)
 
@@ -137,10 +145,18 @@ def _evidence_text(ev: Evidence) -> str:
     return f"{ev.claim} {detail}"
 
 
+@lru_cache(maxsize=1)
+def _seed_vocabulary() -> frozenset[str]:
+    return frozenset(t for doc in SEED_DOCS for t in _match_terms(f"{doc['title']} {doc['text']}"))
+
+
 def _passes_gate(q_terms: set[str], matched: set[str], source: str) -> bool:
-    if q_terms - _GENERIC_STEMS:
-        return bool(matched - _GENERIC_STEMS)
-    return len(matched) >= (2 if source in SEED_SOURCES else 1)
+    specific = q_terms - _GENERIC_STEMS
+    if not specific:
+        return len(matched) >= (2 if source in SEED_SOURCES else 1)
+    if source in SEED_SOURCES and 2 * len(specific & _seed_vocabulary()) <= len(specific):
+        return False
+    return bool(matched & specific)
 
 
 def _weight(terms: set[str]) -> float:

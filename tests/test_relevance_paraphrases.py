@@ -46,6 +46,18 @@ SOURDOUGH = [
     "I really want a crispy sourdough crust, what are my options?",
     "How do I store a sourdough starter?",
 ]
+# Words the agent-memory corpus uses with another meaning. Matching one of
+# them is not enough when the corpus covers nothing else in the question.
+AMBIGUOUS = [
+    "How much memory does Postgres need?",
+    "How do I find a good real estate agent?",
+    "What is a memory leak in C++?",
+    "How much memory does Redis use per key?",
+    "Which travel agent should I use for Japan?",
+    "Best memory foam mattress for back pain",
+    "How do I plot a graph in Excel?",
+    "Is DDR5 memory worth it for gaming?",
+]
 AGENT_MEMORY = [
     "How should an AI agent manage long-term memory?",
     "Compare memory architectures for AI agents",
@@ -62,7 +74,7 @@ def _seed_evidence(state) -> list[Evidence]:
     return [e for evs in state.fused_knowledge.clusters.values() for e in evs if e.source in SEED]
 
 
-@pytest.mark.parametrize("query", KUBERNETES + DATABASES + SOURDOUGH)
+@pytest.mark.parametrize("query", KUBERNETES + DATABASES + SOURDOUGH + AMBIGUOUS)
 def test_off_topic_paraphrases_keep_no_seed_evidence(query, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     state = run_pipeline(query, user_id="paraphrase")
@@ -96,6 +108,12 @@ def test_all_generic_question_needs_two_matches_from_the_seed_corpus_only():
     assert not _keeps(query, "Latency matters.")
     assert _keeps(query, "Latency and cost matter.")
     assert _keeps(query, "Latency matters.", source="web_search_api")
+
+
+def test_corpus_coverage_rule_applies_to_the_built_in_corpus_only():
+    query = "How much memory does Postgres need?"
+    assert not _keeps(query, "Agent memory is split into tiers.")
+    assert _keeps(query, "Postgres memory is set by shared_buffers.", source="web_search_api")
 
 
 def test_graph_provenance_text_cannot_make_an_item_relevant():
