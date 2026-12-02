@@ -35,6 +35,9 @@ _STAGE_ORDER = ["intent", "plan", "run_agents", "fuse", "reason", "verify",
 
 STALE_JOB_ERROR = "interrupted by server restart"
 DEFAULT_STALE_JOB_MINUTES = 30
+# Phase 3 (F): a plan-mode run nobody approves expires after this long.
+PLAN_APPROVAL_HOURS = 24
+PLAN_EXPIRED_ERROR = "plan was not approved within 24 hours"
 
 
 def stale_job_minutes() -> float:
@@ -49,6 +52,10 @@ def stale_job_minutes() -> float:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def plan_expiry_cutoff() -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=PLAN_APPROVAL_HOURS)).isoformat()
 
 
 class JobStore:
@@ -95,16 +102,31 @@ class JobStore:
             conn.execute("CREATE INDEX IF NOT EXISTS job_events_run ON job_events (run_id, seq)")
             conn.commit()
 
-    def create(self, run_id: str, query: str, user_id: str) -> ResearchJob:
-        job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=JobStatus.QUEUED)
+    def create(self, run_id: str, query: str, user_id: str, status: JobStatus = JobStatus.QUEUED,
+               result: dict | None = None) -> ResearchJob:
+        job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=status, result=result)
         with closing(self._connect()) as conn:
             conn.execute(
-                "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (job.run_id, job.query, job.user_id, job.status.value, job.created_at, job.progress),
+                "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress, result_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (job.run_id, job.query, job.user_id, job.status.value, job.created_at, job.progress,
+                 json.dumps(result) if result is not None else None),
             )
             conn.commit()
         return job
+
+    def approve(self, run_id: str, result: dict) -> bool:
+        """Phase 3 (F): awaiting_approval -> queued, atomically (a second
+        approval of the same run changes nothing and returns False).
+        created_at becomes the approval time: that is when the run enters
+        the queue, and the concurrency cap and stale recovery measure from it."""
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET status = ?, created_at = ?, result_json = ? WHERE run_id = ? AND status = ?",
+                (JobStatus.QUEUED.value, _now(), json.dumps(result), run_id, JobStatus.AWAITING_APPROVAL.value),
+            )
+            conn.commit()
+            return cur.rowcount == 1
 
     def mark_running(self, run_id: str) -> None:
         with closing(self._connect()) as conn:
@@ -209,8 +231,13 @@ class JobStore:
                 (JobStatus.FAILED.value, _now(), STALE_JOB_ERROR,
                  JobStatus.QUEUED.value, JobStatus.RUNNING.value, cutoff),
             )
+            expired = conn.execute(
+                "UPDATE jobs SET status = ?, completed_at = ?, error = ? WHERE status = ? AND created_at < ?",
+                (JobStatus.FAILED.value, _now(), PLAN_EXPIRED_ERROR, JobStatus.AWAITING_APPROVAL.value,
+                 plan_expiry_cutoff()),
+            )
             conn.commit()
-            return cur.rowcount
+            return cur.rowcount + expired.rowcount
 
     def list_recent(self, limit: int = 20, user_id: str | None = None) -> list[ResearchJob]:
         """Newest first; with user_id, only that caller's runs (#15)."""

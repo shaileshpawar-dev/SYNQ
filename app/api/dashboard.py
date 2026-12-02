@@ -496,6 +496,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .researching-strip .label { font-weight: 700; font-size: 0.88rem; color: var(--highlight); }
   .researching-strip .sub { color: var(--text-dim); font-size: 0.78rem; margin-top: 1px; }
+  .plan-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--text-dim); cursor: pointer; }
+  .plan-steps { margin: 8px 0 12px 18px; padding: 0; font-size: 0.84rem; }
+  .plan-sub { font-size: 0.86rem; margin: 14px 0 6px; }
+  .plan-question { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; font-size: 0.84rem; }
+  .plan-question input { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); }
+  .agent-checklist { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 0.84rem; }
+  .agent-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .export-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
   .export-buttons button { padding: 4px 10px; font-size: 0.78rem; }
   .live-events { list-style: none; margin: 6px 0 0; padding: 0; font-size: 0.76rem; color: var(--text-dim); }
@@ -1343,7 +1350,7 @@ async function refreshHealth() {
 function badgeClassFor(status) {
   if (status === 'completed') return 'ok';
   if (status === 'failed') return 'err';
-  if (status === 'running' || status === 'queued') return 'warn';
+  if (status === 'running' || status === 'queued' || status === 'awaiting_approval') return 'warn';
   return 'neutral';
 }
 
@@ -1489,7 +1496,9 @@ function renderComposerLanding() {
     submitBtn.disabled = true; submitBtn.textContent = 'Starting…'; errorSlot.style.display = 'none';
     let res;
     try {
-      res = await fetch('/research', { method: 'POST', headers: withApiKey({ 'content-type': 'application/json' }), body: JSON.stringify({ query }) });
+      // Phase 3 (F): "Review plan first" stops after planning for approval.
+      const payload = planToggle.checked ? { query, mode: 'plan' } : { query };
+      res = await fetch('/research', { method: 'POST', headers: withApiKey({ 'content-type': 'application/json' }), body: JSON.stringify(payload) });
     } catch (e) {
       errorSlot.style.display = 'block';
       errorSlot.textContent = 'Could not reach the server. Please try again.';
@@ -1506,10 +1515,13 @@ function renderComposerLanding() {
     }
     const job = await res.json();
     state.selectedRunId = job.run_id;
-    showToast('Research started', 'info');
+    showToast(job.status === 'awaiting_approval' ? 'Plan ready for your review' : 'Research started', 'info');
     refreshRuns(); renderCommand();
   });
 
+  const planToggle = el('input', { type: 'checkbox', id: 'plan-toggle' });
+  const planToggleRow = el('label', { class: 'plan-toggle', for: 'plan-toggle',
+    title: 'See the plan and answer clarifying questions before any agent runs' }, [planToggle, el('span', {}, 'Review plan first')]);
   const exampleBtn = el('button', { class: 'btn-example', type: 'button' }, [icon('zap', 14), el('span', {}, 'Example Research')]);
   exampleBtn.addEventListener('click', () => { textarea.value = EXAMPLE_QUERY; updateCounter(); textarea.focus(); });
 
@@ -1530,7 +1542,7 @@ function renderComposerLanding() {
     el('p', { class: 'composer-sub' }, 'Ask a complex question. SYNQ will plan the investigation and coordinate the appropriate research agents.'),
     textarea,
     apiKeyRow,
-    el('div', { class: 'composer-foot' }, [counter, el('div', { style: 'display:flex; gap:10px; align-items:center;' }, [exampleBtn, submitBtn])]),
+    el('div', { class: 'composer-foot' }, [counter, el('div', { style: 'display:flex; gap:10px; align-items:center; flex-wrap:wrap;' }, [planToggleRow, exampleBtn, submitBtn])]),
     errorSlot,
   ])));
 
@@ -2057,6 +2069,69 @@ async function exportReport(runId, fmt, button) {
   }
 }
 
+/* Phase 3 (F): plan mode. The run waits (up to 24 h) until the plan is
+   approved; answers and the agent selection go to POST /approve. */
+function renderPlanReview(job) {
+  const review = (job.result || {}).plan_review || {};
+  const card = el('div', { class: 'card plan-review' });
+  card.appendChild(el('div', { class: 'section-head' }, [
+    el('h2', { class: 'section-title' }, 'Review the plan'),
+    el('span', { class: 'faint', style: 'font-size:0.78rem;' }, 'Nothing has run yet · expires 24 h after planning'),
+  ]));
+  if (review.plan) {
+    card.appendChild(el('p', { class: 'muted', style: 'font-size:0.85rem;' }, review.plan.goal));
+    card.appendChild(el('ol', { class: 'plan-steps' }, review.plan.subtasks.map(t => el('li', {}, t.description))));
+  }
+  const questions = review.clarifying_questions || [];
+  const answerInputs = {};
+  if (questions.length) {
+    card.appendChild(el('h3', { class: 'plan-sub' }, `Clarifying questions (${review.question_source === 'llm' ? 'from the model' : 'heuristic'})`));
+    for (const q of questions) {
+      const input = el('input', { type: 'text', id: `answer-${q.id}`, maxlength: '500', placeholder: 'Optional answer' });
+      answerInputs[q.id] = input;
+      card.appendChild(el('div', { class: 'plan-question' }, [el('label', { for: `answer-${q.id}` }, q.question), input]));
+    }
+  }
+  card.appendChild(el('h3', { class: 'plan-sub' }, 'Agents to run'));
+  const agentBoxes = {};
+  card.appendChild(el('div', { class: 'agent-checklist' }, (review.proposed_agents || []).map(name => {
+    const box = el('input', { type: 'checkbox', id: `agent-${name}` });
+    box.checked = true;
+    agentBoxes[name] = box;
+    return el('label', { for: `agent-${name}`, class: 'agent-check' },
+      [box, el('span', {}, (AGENT_META[name] || {}).name || name)]);
+  })));
+  const err = el('div', { class: 'composer-error' });
+  const approveBtn = el('button', { class: 'btn-submit', type: 'button' }, 'Approve and start research');
+  approveBtn.addEventListener('click', async () => {
+    const agents = Object.keys(agentBoxes).filter(n => agentBoxes[n].checked);
+    if (!agents.length) { err.style.display = 'block'; err.textContent = 'Choose at least one agent.'; return; }
+    const answers = {};
+    for (const [id, input] of Object.entries(answerInputs)) { if (input.value.trim()) answers[id] = input.value.trim(); }
+    approveBtn.disabled = true; err.style.display = 'none';
+    let res;
+    try {
+      res = await fetch(`/research/${job.run_id}/approve`, { method: 'POST',
+        headers: withApiKey({ 'content-type': 'application/json' }), body: JSON.stringify({ answers, agents }) });
+    } catch (e) {
+      err.style.display = 'block'; err.textContent = 'Could not reach the server. Please try again.';
+      approveBtn.disabled = false; return;
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      err.style.display = 'block';
+      err.textContent = writeErrorMessage(res.status, body.detail, 'approve plans')
+        || (typeof body.detail === 'string' ? body.detail : `Approval failed (HTTP ${res.status}).`);
+      approveBtn.disabled = false; return;
+    }
+    showToast('Plan approved: research started', 'info');
+    refreshRuns(); renderCommand();
+  });
+  card.appendChild(el('div', { class: 'composer-foot' }, [el('span', {}, ''), approveBtn]));
+  card.appendChild(err);
+  return card;
+}
+
 function evidenceCard(r) {
   const card = el('div', { class: 'card' });
   const rel = r.relevance;
@@ -2218,6 +2293,7 @@ function renderRunWorkspace(job, trace) {
 
   page.appendChild(runSummaryCard(job, r));
   if (job.status === 'failed') return;
+  if (job.status === 'awaiting_approval') { page.appendChild(renderPlanReview(job)); return; }
 
   page.appendChild(orchestrationCard(job, r));
   if (job.status === 'queued' || job.status === 'running') return;

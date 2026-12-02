@@ -45,6 +45,7 @@ _AGENT_TASK_DESC = {
     "websearch_agent": "Search the live web for recent information relevant to: {q}",
     "document_agent": "Search your uploaded documents for passages relevant to: {q}",
 }
+AGENT_NAMES = tuple(_AGENT_TASK_DESC)
 
 
 def _select_agents(intent: Intent) -> set[str]:
@@ -57,15 +58,21 @@ def _select_agents(intent: Intent) -> set[str]:
     return agents
 
 
-def build_plan(intent: Intent, memory_context: str = "", has_documents: bool = False) -> ResearchPlan:
+def build_plan(intent: Intent, memory_context: str = "", has_documents: bool = False,
+               agents: list[str] | None = None) -> ResearchPlan:
+    """`agents` (Phase 3, F): the agent set a user approved in plan mode;
+    it replaces the automatic selection."""
     goal = f"Answer: {intent.raw_query}"
     q = intent.raw_query
     if intent.entities:
         q = f"{q} (key entities: {', '.join(intent.entities)})"
 
-    selected_agents = _select_agents(intent)
-    if has_documents:  # Phase 3 (C): the user has uploaded documents to search
-        selected_agents.add("document_agent")
+    if agents is not None:
+        selected_agents = set(agents) & set(AGENT_NAMES)
+    else:
+        selected_agents = _select_agents(intent)
+        if has_documents:  # Phase 3 (C): the user has uploaded documents to search
+            selected_agents.add("document_agent")
     subtasks: list[SubTask] = [
         SubTask(id=f"t_{name}", description=_AGENT_TASK_DESC[name].format(q=q), assigned_agent=name)
         for name in _AGENT_TASK_DESC

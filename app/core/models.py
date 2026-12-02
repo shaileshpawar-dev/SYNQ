@@ -213,6 +213,8 @@ class PipelineState(BaseModel):
     started_at: str = Field(default_factory=_now)
     query: str = ""
     user_id: str = "anonymous"
+    # Phase 3 (F): the agents a user approved in plan mode (None = automatic).
+    allowed_agents: list[str] | None = None
 
     intent: Intent | None = None
     plan: ResearchPlan | None = None
@@ -255,6 +257,7 @@ class JobStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    AWAITING_APPROVAL = "awaiting_approval"  # Phase 3 (F): plan mode, waiting for POST /approve
 
 
 class ResearchJob(BaseModel):

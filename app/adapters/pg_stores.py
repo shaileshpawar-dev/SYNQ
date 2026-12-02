@@ -92,13 +92,22 @@ class PostgresJobStore:
         d["result"] = json.loads(d.pop("result_json")) if d.get("result_json") else None
         return ResearchJob.model_validate(d)
 
-    def create(self, run_id: str, query: str, user_id: str) -> ResearchJob:
-        job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=JobStatus.QUEUED)
+    def create(self, run_id: str, query: str, user_id: str, status: JobStatus = JobStatus.QUEUED,
+               result: dict | None = None) -> ResearchJob:
+        job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=status, result=result)
         self._conn.execute(
-            "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress) VALUES (%s, %s, %s, %s, %s, %s)",
-            (job.run_id, job.query, job.user_id, job.status.value, job.created_at, job.progress),
+            "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress, result_json) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (job.run_id, job.query, job.user_id, job.status.value, job.created_at, job.progress,
+             json.dumps(result) if result is not None else None),
         )
         return job
+
+    def approve(self, run_id: str, result: dict) -> bool:
+        return self._conn.execute(
+            "UPDATE jobs SET status = %s, created_at = %s, result_json = %s WHERE run_id = %s AND status = %s",
+            (JobStatus.QUEUED.value, _now(), json.dumps(result), run_id, JobStatus.AWAITING_APPROVAL.value),
+        ).rowcount == 1
 
     def mark_running(self, run_id: str) -> None:
         self._conn.execute("UPDATE jobs SET status = %s, started_at = %s WHERE run_id = %s",
@@ -156,14 +165,24 @@ class PostgresJobStore:
         return int(self._conn.execute(sql, params).fetchone()[0])
 
     def recover_stale(self, older_than_minutes: float) -> int:
-        from app.adapters.job_store import STALE_JOB_ERROR
+        from app.adapters.job_store import (
+            PLAN_EXPIRED_ERROR,
+            STALE_JOB_ERROR,
+            plan_expiry_cutoff,
+        )
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)).isoformat()
-        return self._conn.execute(
+        stale = self._conn.execute(
             "UPDATE jobs SET status = %s, completed_at = %s, error = %s "
             "WHERE status IN (%s, %s) AND created_at < %s",
             (JobStatus.FAILED.value, _now(), STALE_JOB_ERROR,
              JobStatus.QUEUED.value, JobStatus.RUNNING.value, cutoff),
         ).rowcount
+        expired = self._conn.execute(
+            "UPDATE jobs SET status = %s, completed_at = %s, error = %s WHERE status = %s AND created_at < %s",
+            (JobStatus.FAILED.value, _now(), PLAN_EXPIRED_ERROR, JobStatus.AWAITING_APPROVAL.value,
+             plan_expiry_cutoff()),
+        ).rowcount
+        return stale + expired
 
     def list_recent(self, limit: int = 20, user_id: str | None = None) -> list[ResearchJob]:
         where, params = ("WHERE user_id = %s ", [user_id]) if user_id is not None else ("", [])

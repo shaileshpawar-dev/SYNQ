@@ -28,6 +28,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import (
@@ -46,7 +47,13 @@ from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.adapters.document_store import get_document_store
-from app.adapters.job_store import STALE_JOB_ERROR, get_job_store, stale_job_minutes
+from app.adapters.job_store import (
+    PLAN_EXPIRED_ERROR,
+    STALE_JOB_ERROR,
+    get_job_store,
+    plan_expiry_cutoff,
+    stale_job_minutes,
+)
 from app.adapters.llm import describe_configured_llm, get_llm  # noqa: F401  (get_llm: patched by tests)
 from app.adapters.memory_store import get_memory_store
 from app.adapters.trace_store import get_trace_store
@@ -54,16 +61,18 @@ from app.api.dashboard import DASHBOARD_HTML
 from app.api.security import (
     ADMIN_NAME,
     Caller,
+    enforce_concurrency_cap,
+    enforce_rate_limit,
     enforce_run_creation_limits,
     require_admin_key,
     require_api_key,
 )
-from app.core import evaluation
+from app.core import clarify, evaluation, planner
 from app.core import export as report_export
 from app.core.documents import MAX_UPLOAD_BYTES, DocumentError, safe_display_name
 from app.core.documents import extract as extract_document
 from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
-from app.core.graph import run_pipeline
+from app.core.graph import preview_plan, run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
 from app.tools.search_providers import describe_providers
 
@@ -118,6 +127,17 @@ class ResearchRequest(BaseModel):
     # no extra code here.
     query: str = Field(..., min_length=1, max_length=4000)
     user_id: str = Field(default="anonymous", max_length=200)
+    # Phase 3 (F): "plan" stops after planning (status awaiting_approval)
+    # until POST /research/{id}/approve; "auto" runs straight through.
+    mode: Literal["auto", "plan"] = "auto"
+
+
+class ApprovalRequest(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict, max_length=clarify.MAX_QUESTIONS)
+    agents: list[str] | None = Field(default=None, max_length=len(planner.AGENT_NAMES))
+
+
+MAX_ANSWER_CHARS = 500
 
 
 class StatusResponse(BaseModel):
@@ -262,17 +282,23 @@ def _llm_inference_succeeded(state: PipelineState) -> bool:
     return True
 
 
-def _execute_research_job(run_id: str, query: str, user_id: str) -> None:
+def _execute_research_job(run_id: str, query: str, user_id: str, allowed_agents: list[str] | None = None,
+                          plan_review: dict | None = None) -> None:
     """Runs in a FastAPI BackgroundTask (a Starlette threadpool worker),
     outside the request/response cycle — the HTTP worker that handled
-    POST /research is already free by the time this executes."""
+    POST /research is already free by the time this executes.
+    Plan mode (F): `allowed_agents` is the approved agent set and
+    `plan_review` (plan, questions, answers) is kept in the result."""
     job_store = get_job_store()
     job_store.mark_running(run_id)
     try:
         state = run_pipeline(query, user_id=user_id, run_id=run_id,
                               on_stage=lambda stage: job_store.update_stage(run_id, stage),
-                              on_event=lambda kind, data: job_store.add_event(run_id, kind, data))
+                              on_event=lambda kind, data: job_store.add_event(run_id, kind, data),
+                              allowed_agents=allowed_agents)
         result = _build_result(state)
+        if plan_review is not None:
+            result["plan_review"] = plan_review
         provider_err = state.reasoning.provider_error if state.reasoning else None
         job_store.mark_completed(run_id, result, error=provider_err)
     except Exception as e:  # a failed run is a structured error state, not a crashed process
@@ -333,6 +359,8 @@ def create_research(req: ResearchRequest, background_tasks: BackgroundTasks, req
     else:
         user_id = req.user_id
 
+    if req.mode == "plan":
+        return _create_plan_run(req, user_id, request)
     job_store = get_job_store()
     # Count-then-create under one lock so concurrent POSTs (FastAPI runs
     # sync routes in a threadpool) can't both pass the concurrency cap.
@@ -344,6 +372,65 @@ def create_research(req: ResearchRequest, background_tasks: BackgroundTasks, req
         job = job_store.create(run_id, req.query, user_id)
     background_tasks.add_task(_execute_research_job, run_id, req.query, user_id)
     return job
+
+
+def _create_plan_run(req: ResearchRequest, user_id: str, request: Request) -> ResearchJob:
+    """Phase 3 (F): plans the run (intent + plan only, no agents) and stores
+    it as awaiting_approval with the proposed agents and up to three
+    clarifying questions. The per-client rate limit applies now; the
+    concurrency cap applies only once the run is approved."""
+    enforce_rate_limit(request)
+    state = preview_plan(req.query, user_id=user_id)
+    agents = [t.assigned_agent for t in state.plan.subtasks if t.assigned_agent in planner.AGENT_NAMES]
+    plan = {"goal": state.plan.goal,
+            "subtasks": [{"id": t.id, "description": t.description, "assigned_agent": t.assigned_agent,
+                          "depends_on": t.depends_on} for t in state.plan.subtasks]}
+    summary = "; ".join(t.description for t in state.plan.subtasks)
+    questions, source = clarify.clarifying_questions(req.query, summary, llm=get_llm())
+    plan_review = {"plan": plan, "proposed_agents": agents, "clarifying_questions": questions,
+                   "question_source": source, "intent": state.intent.primary_type.value,
+                   "planned_at": state.started_at}
+    run_id = uuid.uuid4().hex[:10]
+    return get_job_store().create(run_id, req.query, user_id, status=JobStatus.AWAITING_APPROVAL,
+                                  result={"plan_review": plan_review})
+
+
+@app.post("/research/{run_id}/approve", response_model=ResearchJob, status_code=202)
+def approve_research_plan(run_id: str, body: ApprovalRequest, background_tasks: BackgroundTasks,
+                          caller: Caller = Depends(require_api_key)) -> ResearchJob:
+    """Phase 3 (F): starts a plan-mode run. `answers` (keyed by question id)
+    are appended to the query context; `agents` must be a non-empty subset
+    of the proposed agents (default: all of them)."""
+    job = _owned_job(run_id, caller)
+    if job.status != JobStatus.AWAITING_APPROVAL:
+        raise HTTPException(status_code=409, detail=f"run_id={run_id} is '{job.status.value}', not awaiting approval")
+    review = dict((job.result or {}).get("plan_review") or {})
+    proposed = review.get("proposed_agents") or []
+    questions = review.get("clarifying_questions") or []
+    agents = proposed if body.agents is None else list(dict.fromkeys(body.agents))
+    if not agents or not set(agents) <= set(proposed):
+        raise HTTPException(status_code=422,
+                            detail=f"agents must be a non-empty subset of the proposed agents: {proposed}")
+    unknown = set(body.answers) - {q["id"] for q in questions}
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"unknown question id(s): {sorted(unknown)}")
+    if any(len(a) > MAX_ANSWER_CHARS for a in body.answers.values()):
+        raise HTTPException(status_code=422, detail=f"answers are limited to {MAX_ANSWER_CHARS} characters")
+
+    job_store = get_job_store()
+    if job.created_at < plan_expiry_cutoff():
+        job_store.mark_failed(run_id, PLAN_EXPIRED_ERROR)
+        raise HTTPException(status_code=409, detail=PLAN_EXPIRED_ERROR)
+    query = clarify.query_with_answers(job.query, questions, body.answers)
+    review.update({"answers": {k: v.strip() for k, v in body.answers.items() if v.strip()},
+                   "approved_agents": agents, "researched_query": query})
+    # The concurrency cap applies from approval on, like any queued run.
+    with _run_creation_lock:
+        enforce_concurrency_cap(job_store.count_active(max_age_minutes=ACTIVE_JOB_MAX_AGE_MINUTES))
+        if not job_store.approve(run_id, {"plan_review": review}):
+            raise HTTPException(status_code=409, detail=f"run_id={run_id} was already approved or removed")
+    background_tasks.add_task(_execute_research_job, run_id, query, job.user_id, agents, review)
+    return job_store.get(run_id)
 
 
 @app.get("/research/{run_id}", response_model=ResearchJob)
@@ -469,6 +556,10 @@ def _final_event(job: ResearchJob) -> str | None:
                              "quality_passed": quality.get("passed"), "error": job.error})
     if job.status in (JobStatus.FAILED, JobStatus.CANCELLED):
         return _sse("failed", {"run_id": job.run_id, "status": job.status.value, "error": job.error})
+    if job.status == JobStatus.AWAITING_APPROVAL:
+        # Nothing happens until a person approves the plan (up to 24 h), so
+        # the stream closes; the client reconnects after approving.
+        return _sse("awaiting_approval", {"run_id": job.run_id, "status": job.status.value})
     return None
 
 

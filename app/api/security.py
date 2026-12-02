@@ -232,11 +232,21 @@ run_creation_limiter = SlidingWindowLimiter()
 
 
 def enforce_run_creation_limits(request: Request, active_jobs: int) -> None:
+    enforce_concurrency_cap(active_jobs)
+    enforce_rate_limit(request)
+
+
+def enforce_concurrency_cap(active_jobs: int) -> None:
+    """Phase 3 (F) split this out: a plan-mode run counts against the cap
+    only when it is approved, not when its plan is created."""
     cap = max_concurrent_jobs()
     if active_jobs >= cap:
         raise HTTPException(status_code=429,
                             detail=f"too many research runs in progress ({active_jobs}/{cap}); try again shortly",
                             headers={"Retry-After": "30"})
+
+
+def enforce_rate_limit(request: Request) -> None:
     limit, window = rate_limit_setting()
     retry_after = run_creation_limiter.hit(client_ip(request), limit, window)
     if retry_after is not None:
