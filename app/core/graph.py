@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 from langgraph.graph import END, StateGraph
 
+from app.adapters.document_store import get_document_store
 from app.adapters.graph_store import get_graph_store
 from app.adapters.llm import get_llm
 from app.adapters.memory_store import get_memory_store
@@ -28,6 +29,7 @@ from app.adapters.vector_store import get_vector_store
 from app.agents.specialists import (
     ArxivAgent,
     BenchmarkMathAgent,
+    DocumentAgent,
     GitHubAgent,
     GraphRAGAgent,
     KnowledgeAgent,
@@ -107,7 +109,8 @@ def node_plan(state: PipelineState) -> dict:
             "relevant prior findings: " +
             "; ".join(f"{m.concept} ({m.statement[:100]})" for m in relevant_memories)
         )
-    plan = planner.build_plan(state.intent, memory_context="; ".join(context_parts))
+    plan = planner.build_plan(state.intent, memory_context="; ".join(context_parts),
+                              has_documents=get_document_store().has_documents(state.user_id))
     return {"plan": plan, "retrieved_memories": relevant_memories}
 node_plan = timed_node("plan")(node_plan)
 
@@ -126,9 +129,10 @@ def node_run_agents(state: PipelineState) -> dict:
     memory_store = get_memory_store()
     _ensure_corpus_seeded(store, graph_store)
     retriever = HybridRetriever(store, store.all_docs())
-    registry = build_default_registry(retriever, graph_store, memory_store)
+    registry = build_default_registry(retriever, graph_store, memory_store, user_id=state.user_id)
 
     agents = {
+        "document_agent": DocumentAgent(),
         "research_agent": ResearchAgent(),
         "knowledge_agent": KnowledgeAgent(),
         "github_agent": GitHubAgent(),

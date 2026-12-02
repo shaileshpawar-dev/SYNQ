@@ -64,6 +64,7 @@ class Evidence(BaseModel):
     evidence_id: str = ""  # stable per-run id (assigned once in fusion.fuse), e.g. "EV003" —
                             # lets context selection/citation tracking reference a specific
                             # item reliably instead of only free-text claim matching.
+    document_id: str = ""  # Phase 3 (C): the uploaded document a user_document item came from
 
 
 class AgentResult(BaseModel):

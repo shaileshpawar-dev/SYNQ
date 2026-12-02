@@ -900,6 +900,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <button class="nav-item active" data-tab="command"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polygon points="16.2,7.8 14.1,14.1 7.8,16.2 9.9,9.9"></polygon></svg></span> Command Center</button>
       <button class="nav-item" data-tab="runs"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12,7 12,12 15.5,14"></polyline></svg></span> Research</button>
       <button class="nav-item" data-tab="agents"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="2.6"></circle><circle cx="6" cy="12" r="2.6"></circle><circle cx="18" cy="19" r="2.6"></circle><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"></line><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"></line></svg></span> Agents</button>
+      <button class="nav-item" data-tab="documents"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6v18h12V7z"></path><polyline points="14,3 14,7 18,7"></polyline></svg></span> Documents</button>
       <button class="nav-item" data-tab="analytics"><span class="glyph"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="20" x2="6" y2="14"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="18" y1="20" x2="18" y2="10"></line></svg></span> Analytics</button>
     </nav>
 
@@ -939,6 +940,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="page" id="page-command"></div>
       <div class="page" id="page-runs" style="display:none;"></div>
       <div class="page" id="page-agents" style="display:none;"></div>
+      <div class="page" id="page-documents" style="display:none;"></div>
       <div class="page" id="page-analytics" style="display:none;"></div>
       <div class="page" id="page-about" style="display:none;"></div>
     </main>
@@ -1216,6 +1218,7 @@ const AGENT_META = {
   arxiv_agent: { name: 'ArXiv Agent', role: 'Live export.arxiv.org paper search', tool: 'arxiv_search', icon: 'file-text' },
   websearch_agent: { name: 'Web Research Agent', role: "Claude's server-side live web search", tool: 'web_search', icon: 'globe' },
   math_agent: { name: 'Benchmark Math Agent', role: 'Quantitative estimates via the calculator tool', tool: 'calculator', icon: 'percent' },
+  document_agent: { name: 'Document Agent', role: 'Your uploaded documents (parent-child search)', tool: 'document_search', icon: 'file-text' },
 };
 const SYNTHESIS_META = {
   fusion_engine: { name: 'Evidence Fusion', stage: 'fuse', icon: 'layers' },
@@ -1237,6 +1240,9 @@ const SOURCE_META = {
   arxiv_api: { label: 'arXiv', cls: 'arxiv' },
   web_search_api: { label: 'Web', cls: 'web' },
   computed: { label: 'Computed', cls: 'other' },
+  user_document: { label: 'Your document', cls: 'doc' },
+  searxng: { label: 'SearXNG', cls: 'web' }, semantic_scholar: { label: 'Semantic Scholar', cls: 'paper' },
+  pubmed: { label: 'PubMed', cls: 'paper' }, tavily: { label: 'Tavily', cls: 'web' }, brave: { label: 'Brave', cls: 'web' },
 };
 function sourceMeta(source) { return SOURCE_META[source] || { label: source || 'Source', cls: 'other' }; }
 
@@ -1376,8 +1382,8 @@ function selectRun(runId) {
 /* =====================================================================
    Tabs
 ===================================================================== */
-const TAB_TITLES = { command: 'Command Center', runs: 'Research', agents: 'Agents', analytics: 'Analytics', about: 'About' };
-const ALL_TABS = ['command', 'runs', 'agents', 'analytics', 'about'];
+const TAB_TITLES = { command: 'Command Center', runs: 'Research', agents: 'Agents', documents: 'Documents', analytics: 'Analytics', about: 'About' };
+const ALL_TABS = ['command', 'runs', 'agents', 'documents', 'analytics', 'about'];
 function setTab(tab) {
   state.tab = tab;
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -1390,6 +1396,7 @@ function setTab(tab) {
   activeEl.classList.add('page-enter');
   if (tab === 'runs') renderRunsPage();
   if (tab === 'agents') renderAgentsPage();
+  if (tab === 'documents') renderDocumentsPage();
   if (tab === 'analytics') renderAnalyticsPage();
   if (tab === 'about') renderAboutPage();
   closeMobileSidebar();
@@ -1986,7 +1993,8 @@ function evidenceCard(r) {
         ]));
         card2.appendChild(el('div', { class: 'evidence-confidence-bar' }, el('span', { style: `width:${Math.round(e.confidence * 100)}%` })));
         card2.appendChild(el('div', { class: 'detail' }, el('dl', {}, [
-          el('dt', {}, 'Source detail'), el('dd', {}, e.source_detail || '—'),
+          el('dt', {}, e.document_id ? 'Uploaded document' : 'Source detail'),
+          el('dd', {}, e.document_id ? `${e.source_detail || ''} (id ${e.document_id})` : (e.source_detail || '—')),
           el('dt', {}, 'Confidence'), el('dd', {}, String(e.confidence)),
           el('dt', {}, 'Agent'), el('dd', {}, e.agent || '—'),
         ])));
@@ -2158,6 +2166,74 @@ function renderRunsPage() {
   const grid = el('div', { class: 'runs-card-grid' + (state.runs.length === 1 ? ' solo' : '') });
   state.runs.forEach(r => grid.appendChild(runHistoryCard(r)));
   page.appendChild(grid);
+}
+
+/* =====================================================================
+   Documents tab (Phase 3, item C) — upload, list and delete the files in
+   your private knowledge base. Uses the same API key as research.
+===================================================================== */
+function fmtBytes(n) { return n == null ? '—' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`; }
+
+async function renderDocumentsPage() {
+  const page = qs('#page-documents'); page.innerHTML = '';
+  page.appendChild(el('div', {}, [el('p', { class: 'eyebrow' }, 'Private knowledge base'), el('h2', { class: 'section-title', style: 'font-size:1.25rem;' }, 'Documents')]));
+  page.appendChild(el('p', { class: 'muted', style: 'margin: 0 0 18px; max-width:64ch;' },
+    'Upload .txt, .md, .pdf or .docx files (10 MB, 300 pages at most). Only you (and the admin) can search them; your research runs then cite them as "Your document".'));
+
+  const fileInput = el('input', { id: 'doc-file-input', type: 'file', accept: '.txt,.md,.pdf,.docx', 'aria-label': 'Choose a document to upload' });
+  const uploadBtn = el('button', { class: 'btn-submit', type: 'button' }, 'Upload');
+  const status = el('div', { class: 'composer-error', role: 'status' });
+  uploadBtn.addEventListener('click', async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) { status.style.display = 'block'; status.textContent = 'Choose a file first.'; return; }
+    const form = new FormData(); form.append('file', file);
+    uploadBtn.disabled = true; uploadBtn.textContent = 'Uploading…'; status.style.display = 'none';
+    let res;
+    try { res = await fetch('/documents', { method: 'POST', headers: withApiKey({}), body: form }); }
+    catch (e) { res = null; }
+    uploadBtn.disabled = false; uploadBtn.textContent = 'Upload';
+    if (!res || !res.ok) {
+      const body = res ? await res.json().catch(() => ({})) : {};
+      status.style.display = 'block';
+      status.textContent = !res ? 'Could not reach the server.' : (writeErrorMessage(res.status, body.detail, 'upload documents')
+        || (typeof body.detail === 'string' ? body.detail : `Upload failed (${res.status}).`));
+      return;
+    }
+    const doc = await res.json();
+    showToast(`Uploaded ${doc.filename} (${doc.chunks} part${doc.chunks === 1 ? '' : 's'})`, 'ok');
+    renderDocumentsPage();
+  });
+  page.appendChild(el('div', { class: 'card' }, [el('div', { style: 'display:flex; gap:10px; align-items:center; flex-wrap:wrap;' }, [fileInput, uploadBtn]), status]));
+
+  const { ok, status: code, body } = await apiGet('/documents');
+  if (!ok) {
+    page.appendChild(errorBanner(writeErrorMessage(code, body.detail, 'list documents') || 'Could not load your documents.'));
+    return;
+  }
+  if (!body.length) {
+    page.appendChild(el('p', { class: 'faint', style: 'margin-top:16px;' }, 'No documents uploaded yet.'));
+    return;
+  }
+  const table = el('table', { class: 'raw-table', style: 'margin-top:16px;' });
+  table.appendChild(el('thead', {}, el('tr', {}, ['Name', 'Type', 'Size', 'Pages', 'Parts', 'Uploaded', ''].map(h => el('th', {}, h)))));
+  const tbody = el('tbody');
+  body.forEach(d => {
+    const del = el('button', { class: 'btn-secondary', type: 'button', 'aria-label': `Delete ${d.filename}` }, 'Delete');
+    del.addEventListener('click', async () => {
+      const yes = await confirmDialog({ title: 'Delete document?', message: `"${d.filename}" and all of its indexed text will be removed.`, confirmLabel: 'Delete', danger: true });
+      if (!yes) return;
+      const res = await fetch(`/documents/${encodeURIComponent(d.doc_id)}`, { method: 'DELETE', headers: withApiKey({}) }).catch(() => null);
+      if (res && res.status === 204) { showToast('Document deleted', 'ok'); renderDocumentsPage(); }
+      else showToast('Could not delete the document', 'err');
+    });
+    tbody.appendChild(el('tr', {}, [
+      el('td', {}, d.filename + (d.truncated ? ' (text cut at 2M characters)' : '')), el('td', {}, d.kind),
+      el('td', {}, fmtBytes(d.size_bytes)), el('td', {}, d.pages == null ? '—' : String(d.pages)),
+      el('td', {}, String(d.chunks)), el('td', {}, relTime(d.uploaded_at)), el('td', {}, del),
+    ]));
+  });
+  table.appendChild(tbody);
+  page.appendChild(table);
 }
 
 /* =====================================================================

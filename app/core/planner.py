@@ -43,6 +43,7 @@ _AGENT_TASK_DESC = {
     "graphrag_agent": "Traverse the corpus knowledge graph for multi-hop connections relevant to: {q}",
     "arxiv_agent": "Search live arXiv for recent papers relevant to: {q}",
     "websearch_agent": "Search the live web for recent information relevant to: {q}",
+    "document_agent": "Search your uploaded documents for passages relevant to: {q}",
 }
 
 
@@ -56,13 +57,15 @@ def _select_agents(intent: Intent) -> set[str]:
     return agents
 
 
-def build_plan(intent: Intent, memory_context: str = "") -> ResearchPlan:
+def build_plan(intent: Intent, memory_context: str = "", has_documents: bool = False) -> ResearchPlan:
     goal = f"Answer: {intent.raw_query}"
     q = intent.raw_query
     if intent.entities:
         q = f"{q} (key entities: {', '.join(intent.entities)})"
 
     selected_agents = _select_agents(intent)
+    if has_documents:  # Phase 3 (C): the user has uploaded documents to search
+        selected_agents.add("document_agent")
     subtasks: list[SubTask] = [
         SubTask(id=f"t_{name}", description=_AGENT_TASK_DESC[name].format(q=q), assigned_agent=name)
         for name in _AGENT_TASK_DESC

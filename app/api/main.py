@@ -31,14 +31,18 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     FastAPI,
+    File,
     HTTPException,
     Query,
     Request,
     Response,
+    UploadFile,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from app.adapters.document_store import get_document_store
 from app.adapters.job_store import STALE_JOB_ERROR, get_job_store, stale_job_minutes
 from app.adapters.llm import describe_configured_llm, get_llm  # noqa: F401  (get_llm: patched by tests)
 from app.adapters.memory_store import get_memory_store
@@ -52,6 +56,8 @@ from app.api.security import (
     require_api_key,
 )
 from app.core import evaluation
+from app.core.documents import MAX_UPLOAD_BYTES, DocumentError, safe_display_name
+from app.core.documents import extract as extract_document
 from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
 from app.core.graph import run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
@@ -140,7 +146,8 @@ def _build_result(state: PipelineState) -> dict:
     evidence = [
         {"citation_id": f"E{i+1}", "cluster": cluster, "claim": e.claim, "source": e.source,
          "source_detail": e.source_detail, "confidence": e.confidence, "agent": e.agent,
-         "stance": _evidence_stance(e.claim, cluster, contradictions)}
+         "stance": _evidence_stance(e.claim, cluster, contradictions),
+         "document_id": e.document_id or None}  # Phase 3 (C): set for user_document items
         for i, (cluster, e) in enumerate(
             (cluster, e) for cluster, evs in (fused.clusters.items() if fused else []) for e in evs
         )
@@ -443,6 +450,41 @@ def fleet_stats(limit: int = Query(50, ge=1, le=100), caller: Caller = Depends(r
     scope = None if caller.is_admin else caller.user_id
     jobs = get_job_store().list_recent(limit=limit, user_id=scope)
     return evaluation.compute_fleet_stats(jobs)
+
+
+# --- Phase 3 (C): uploaded documents, a private knowledge base per user --------------
+
+@app.post("/documents", status_code=201)
+async def upload_document(file: UploadFile = File(...), caller: Caller = Depends(require_api_key)) -> dict:
+    """Accepts .txt, .md, .pdf or .docx (detected from the bytes, not the
+    name), at most 10 MB / 300 PDF pages. Only the extracted text is kept,
+    as chunks owned by the caller; the file itself is never written to disk
+    under its own name. 413 too large, 415 wrong type, 422 unreadable."""
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    try:
+        doc = await run_in_threadpool(extract_document, data)
+    except DocumentError as e:
+        raise HTTPException(status_code=e.status, detail=e.message) from None
+    return await run_in_threadpool(get_document_store().add, caller.user_id,
+                                   safe_display_name(file.filename), len(data), doc)
+
+
+@app.get("/documents")
+def list_documents(caller: Caller = Depends(require_api_key)) -> list[dict]:
+    """The caller's own documents; the admin key sees everyone's."""
+    return get_document_store().list(None if caller.is_admin else caller.user_id)
+
+
+@app.delete("/documents/{doc_id}", status_code=204)
+def delete_document(doc_id: str, caller: Caller = Depends(require_api_key)) -> Response:
+    """Owner or admin. Removes every chunk of the document. Another user's
+    document is reported as not found (404), like runs (#15)."""
+    store = get_document_store()
+    doc = store.get(doc_id)
+    if doc is None or not caller.can_see(doc["user_id"]):
+        raise HTTPException(status_code=404, detail=f"no document found for doc_id={doc_id}")
+    store.delete(doc_id)
+    return Response(status_code=204)
 
 
 @app.get("/dashboard", response_class=HTMLResponse)

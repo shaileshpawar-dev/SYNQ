@@ -191,6 +191,28 @@ class ArxivAgent(BaseAgent):
         return evidence, notes
 
 
+class DocumentAgent(BaseAgent):
+    """Phase 3 (C): searches the run owner's uploaded documents via the
+    document_search tool. Planned only when that user has documents."""
+    name = "document_agent"
+
+    async def _execute(self, subtask: SubTask, query_context: str, registry: ToolRegistry, run_id: str):
+        out = await registry.execute("document_search", {"query": query_context, "k": 5},
+                                      run_id=run_id, task_id=subtask.id, agent=self.name)
+        evidence = [
+            Evidence(
+                claim=h["excerpt"] or h["matched_sentence"],
+                source="user_document",
+                source_detail=f"{h['filename']} (part {h['chunk_index'] + 1})",
+                confidence=round(min(0.6 + h["score"], 0.9), 2),
+                agent=self.name,
+                document_id=h["doc_id"],
+            )
+            for h in out["hits"]
+        ]
+        return evidence, f"Found {len(evidence)} passage(s) in your uploaded documents."
+
+
 class WebSearchAgent(BaseAgent):
     """Real web search via the web_search tool (Claude's server-side
     web_search, when ANTHROPIC_API_KEY is set) plus every enabled pluggable
