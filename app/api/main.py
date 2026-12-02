@@ -55,6 +55,7 @@ from app.core import evaluation
 from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
 from app.core.graph import run_pipeline
 from app.core.models import JobStatus, PipelineState, ResearchJob
+from app.tools.search_providers import describe_providers
 
 
 def _is_test_environment() -> bool:
@@ -294,8 +295,9 @@ def root() -> RedirectResponse:
 @app.get("/health")
 def health() -> dict:
     """Liveness plus the configured LLM backend (#5). Built from config only:
-    no provider client is created and no network call is made per check."""
-    return {"status": "ok", **describe_configured_llm()}
+    no provider client is created and no network call is made per check.
+    Phase 3 (B): also lists the enabled and skipped search providers."""
+    return {"status": "ok", **describe_configured_llm(), "search_providers": describe_providers()}
 
 
 _run_creation_lock = threading.Lock()

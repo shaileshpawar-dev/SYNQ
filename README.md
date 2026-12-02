@@ -454,6 +454,13 @@ and names what's missing. Set these to match what production runs today:
 | `TF_VAR_max_capacity` | variable | Maximum ECS tasks (Terraform default 4) |
 | `TF_VAR_domain_name` | variable, optional | HTTPS domain. **If production uses one, leaving `domain_name` blank removes HTTPS** |
 | `TF_VAR_route53_zone_id` | variable, optional | Required when `domain_name` is set |
+| `TF_VAR_search_providers` | variable, optional | `search_providers`, e.g. `pubmed,semantic_scholar`; blank = none |
+| `TF_VAR_searxng_url` | variable, optional | `searxng_url`; required when `searxng` is listed |
+| `TF_VAR_github_token` | secret, optional | `github_token` for authenticated GitHub search |
+| `TF_VAR_semantic_scholar_api_key` | secret, optional | `semantic_scholar_api_key` (higher rate limit) |
+| `TF_VAR_ncbi_api_key` | secret, optional | `ncbi_api_key` for PubMed (higher rate limit) |
+| `TF_VAR_tavily_api_key` | secret, optional | `tavily_api_key`; required when `tavily` is listed |
+| `TF_VAR_brave_search_api_key` | secret, optional | `brave_search_api_key`; required when `brave` is listed |
 
 A blank optional setting can't be told apart from a forgotten one, so
 check the plan for those before you approve it.
@@ -515,6 +522,31 @@ as real Claude output. This project treats "the pipeline degrades
 honestly when a dependency is unavailable" as itself a real feature,
 not a consolation prize — see ["Why some things are stubs, not
 fakes"](#why-some-things-are-stubs-not-fakes).
+
+## Search providers
+
+The web agent can search through pluggable providers
+([`app/tools/search_providers.py`](app/tools/search_providers.py)) in
+addition to Claude's server-side web search. List the ones you want in
+`SEARCH_PROVIDERS`; each result becomes evidence whose `source` is the
+provider's name, and it goes through the relevance filter like any other.
+
+| Variable | Needed for | Notes |
+| --- | --- | --- |
+| `SEARCH_PROVIDERS` | all | Comma-separated: `searxng`, `semantic_scholar`, `pubmed`, `tavily`, `brave`. Empty (default) = none |
+| `SEARXNG_URL` | `searxng` | Base URL of a SearXNG instance with JSON output enabled |
+| `SEMANTIC_SCHOLAR_API_KEY` | optional | Works without a key, at a lower rate limit |
+| `NCBI_API_KEY` | optional | PubMed E-utilities key; works without one |
+| `TAVILY_API_KEY` | `tavily` | Paid key |
+| `BRAVE_SEARCH_API_KEY` | `brave` | Paid key |
+| `GITHUB_TOKEN` | optional | GitHub repository search is authenticated when set (higher rate limit) |
+
+A listed provider with a missing key or URL is skipped with a logged
+notice, never an error. `/health` shows which are enabled and which were
+skipped, without calling any of them. Every call has a 10 s timeout and
+one retry on a 5xx or timeout; a 4xx isn't retried. ⚠️ The adapters are
+unit-tested against mocked responses only: no real provider key was used
+in this environment.
 
 ## Security
 

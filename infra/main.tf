@@ -120,6 +120,86 @@ resource "aws_secretsmanager_secret_version" "gemini_api_key" {
   secret_string = var.gemini_api_key
 }
 
+# Pluggable search providers (Phase 3, item B). All optional. The keys are
+# sensitive: each one gets a Secrets Manager secret, injected into the task
+# only when it is set. SEARCH_PROVIDERS and SEARXNG_URL are plain settings.
+variable "search_providers" {
+  description = "Optional. Comma-separated: searxng, semantic_scholar, pubmed, tavily, brave. Empty = none."
+  type        = string
+  default     = ""
+}
+
+variable "searxng_url" {
+  description = "Optional. Base URL of a SearXNG instance with JSON output enabled."
+  type        = string
+  default     = ""
+}
+
+variable "github_token" {
+  description = "Optional. GitHub token for authenticated (higher-rate-limit) repository search."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "semantic_scholar_api_key" {
+  description = "Optional. Semantic Scholar API key (works without one, at a lower rate limit)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "ncbi_api_key" {
+  description = "Optional. NCBI E-utilities key for PubMed (works without one, at a lower rate limit)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "tavily_api_key" {
+  description = "Optional. Tavily API key; required for the tavily provider."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "brave_search_api_key" {
+  description = "Optional. Brave Search API key; required for the brave provider."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+locals {
+  # Only whether each key is set is revealed, never the key itself.
+  optional_secret_settings = {
+    github_token             = { env = "GITHUB_TOKEN", enabled = nonsensitive(var.github_token != "") }
+    semantic_scholar_api_key = { env = "SEMANTIC_SCHOLAR_API_KEY", enabled = nonsensitive(var.semantic_scholar_api_key != "") }
+    ncbi_api_key             = { env = "NCBI_API_KEY", enabled = nonsensitive(var.ncbi_api_key != "") }
+    tavily_api_key           = { env = "TAVILY_API_KEY", enabled = nonsensitive(var.tavily_api_key != "") }
+    brave_search_api_key     = { env = "BRAVE_SEARCH_API_KEY", enabled = nonsensitive(var.brave_search_api_key != "") }
+  }
+  optional_secret_values = {
+    github_token             = var.github_token
+    semantic_scholar_api_key = var.semantic_scholar_api_key
+    ncbi_api_key             = var.ncbi_api_key
+    tavily_api_key           = var.tavily_api_key
+    brave_search_api_key     = var.brave_search_api_key
+  }
+  enabled_optional_secrets = { for k, v in local.optional_secret_settings : k => v if v.enabled }
+}
+
+resource "aws_secretsmanager_secret" "optional" {
+  for_each = local.enabled_optional_secrets
+  name     = "airw/${replace(each.key, "_", "-")}"
+}
+
+resource "aws_secretsmanager_secret_version" "optional" {
+  for_each      = local.enabled_optional_secrets
+  secret_id     = aws_secretsmanager_secret.optional[each.key].id
+  secret_string = local.optional_secret_values[each.key]
+}
+
 # POSTGRES_DSN for the Postgres job/trace/memory/vector stores (review item
 # #6), built from the RDS endpoint + master password and kept in Secrets
 # Manager instead of a plain task-definition env var. var.postgres_dsn, if
@@ -160,7 +240,10 @@ locals {
   gemini_task_secrets = [
     for s in aws_secretsmanager_secret.gemini_api_key : { name = "GEMINI_API_KEY", valueFrom = s.arn }
   ]
-  task_secrets = concat(local.base_task_secrets, local.gemini_task_secrets)
+  optional_task_secrets = [
+    for k, s in aws_secretsmanager_secret.optional : { name = local.optional_secret_settings[k].env, valueFrom = s.arn }
+  ]
+  task_secrets = concat(local.base_task_secrets, local.gemini_task_secrets, local.optional_task_secrets)
   readable_secret_arns = concat(
     [
       aws_secretsmanager_secret.anthropic_api_key.arn,
@@ -169,6 +252,7 @@ locals {
       aws_secretsmanager_secret.postgres_dsn.arn,
     ],
     aws_secretsmanager_secret.gemini_api_key[*].arn,
+    [for s in aws_secretsmanager_secret.optional : s.arn],
   )
 }
 
@@ -284,6 +368,8 @@ resource "aws_ecs_task_definition" "airw_api" {
         { name = "GRAPH_STORE_BACKEND", value = var.graph_store_backend },
         { name = "LLM_BACKEND", value = var.llm_backend },
         { name = "GEMINI_MODEL", value = var.gemini_model },
+        { name = "SEARCH_PROVIDERS", value = var.search_providers },
+        { name = "SEARXNG_URL", value = var.searxng_url },
       ]
 
       secrets = local.task_secrets

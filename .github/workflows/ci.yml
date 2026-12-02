@@ -98,7 +98,10 @@ jobs:
   # TF_VAR_anthropic_api_key, TF_VAR_synq_api_keys, TF_VAR_synq_admin_api_key,
   # TF_VAR_db_subnet_group_subnet_ids, TF_VAR_rds_master_password.
   # Optional secrets: TF_VAR_gemini_api_key (required when
-  # TF_VAR_llm_backend is gemini), TF_VAR_postgres_dsn (override).
+  # TF_VAR_llm_backend is gemini), TF_VAR_postgres_dsn (override), and the
+  # search keys TF_VAR_github_token, TF_VAR_semantic_scholar_api_key,
+  # TF_VAR_ncbi_api_key, TF_VAR_tavily_api_key, TF_VAR_brave_search_api_key
+  # (each injected only when set; tavily/brave need theirs to be enabled).
   #
   # Variables on the `production-plan` environment: TF_VAR_llm_backend,
   # TF_VAR_gemini_model, TF_VAR_vector_store_backend,
@@ -106,7 +109,8 @@ jobs:
   # TF_VAR_job_store_backend, TF_VAR_trace_store_backend,
   # TF_VAR_min_capacity, TF_VAR_max_capacity.
   # Optional variables: TF_VAR_domain_name and TF_VAR_route53_zone_id (set
-  # both, or HTTPS is not configured / is removed).
+  # both, or HTTPS is not configured / is removed), TF_VAR_search_providers
+  # and TF_VAR_searxng_url (blank = no pluggable search providers).
   #
   # Environments: `production-plan` (plan job; holds the variables, must
   # have NO required reviewers) and `production` (apply job; required
@@ -183,6 +187,11 @@ jobs:
       TF_VAR_synq_admin_api_key: ${{ secrets.TF_VAR_synq_admin_api_key }}
       TF_VAR_rds_master_password: ${{ secrets.TF_VAR_rds_master_password }}
       TF_VAR_postgres_dsn: ${{ secrets.TF_VAR_postgres_dsn }}
+      TF_VAR_github_token: ${{ secrets.TF_VAR_github_token }}
+      TF_VAR_semantic_scholar_api_key: ${{ secrets.TF_VAR_semantic_scholar_api_key }}
+      TF_VAR_ncbi_api_key: ${{ secrets.TF_VAR_ncbi_api_key }}
+      TF_VAR_tavily_api_key: ${{ secrets.TF_VAR_tavily_api_key }}
+      TF_VAR_brave_search_api_key: ${{ secrets.TF_VAR_brave_search_api_key }}
       TF_VAR_llm_backend: ${{ vars.TF_VAR_llm_backend }}
       TF_VAR_gemini_model: ${{ vars.TF_VAR_gemini_model }}
       TF_VAR_vector_store_backend: ${{ vars.TF_VAR_vector_store_backend }}
@@ -194,6 +203,8 @@ jobs:
       TF_VAR_max_capacity: ${{ vars.TF_VAR_max_capacity }}
       TF_VAR_domain_name: ${{ vars.TF_VAR_domain_name }}
       TF_VAR_route53_zone_id: ${{ vars.TF_VAR_route53_zone_id }}
+      TF_VAR_search_providers: ${{ vars.TF_VAR_search_providers }}
+      TF_VAR_searxng_url: ${{ vars.TF_VAR_searxng_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -219,6 +230,11 @@ jobs:
           if [ -n "$TF_VAR_domain_name" ] && [ -z "$TF_VAR_route53_zone_id" ]; then
             missing="$missing TF_VAR_route53_zone_id"
           fi
+          # A listed search provider that needs a key or URL must have it.
+          providers=",$(printf '%s' "$TF_VAR_search_providers" | tr -d ' ' | tr 'A-Z' 'a-z'),"
+          case "$providers" in *,tavily,*) [ -n "$TF_VAR_tavily_api_key" ] || missing="$missing TF_VAR_tavily_api_key" ;; esac
+          case "$providers" in *,brave,*) [ -n "$TF_VAR_brave_search_api_key" ] || missing="$missing TF_VAR_brave_search_api_key" ;; esac
+          case "$providers" in *,searxng,*) [ -n "$TF_VAR_searxng_url" ] || missing="$missing TF_VAR_searxng_url" ;; esac
           if [ -n "$missing" ]; then
             echo "Refusing to plan: these settings are empty and would change production:$missing" >&2
             exit 1

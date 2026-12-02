@@ -115,7 +115,9 @@ def test_gemini_key_is_optional_sensitive_and_count_gated(tf_text):
 def test_gemini_secret_injected_only_when_created(tf_text):
     assert ('for s in aws_secretsmanager_secret.gemini_api_key : '
             '{ name = "GEMINI_API_KEY", valueFrom = s.arn }') in tf_text
-    assert re.search(r"task_secrets\s*=\s*concat\(local\.base_task_secrets, local\.gemini_task_secrets\)", tf_text)
+    # Phase 3 (B) appends the optional search-provider secrets after these two.
+    assert re.search(r"task_secrets\s*=\s*concat\(local\.base_task_secrets, local\.gemini_task_secrets"
+                     r"(, local\.optional_task_secrets)?\)", tf_text)
 
 
 def test_gemini_model_and_backend_are_variables(tf_text):

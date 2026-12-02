@@ -17,6 +17,7 @@ from app.tools.calculator import CalculatorTool
 from app.tools.github_search import GitHubSearchTool
 from app.tools.graph_search import GraphSearchTool
 from app.tools.memory_search import MemorySearchTool
+from app.tools.provider_search import ProviderSearchTool
 from app.tools.registry import ToolRegistry
 from app.tools.sql_exec import SQLExecuteTool
 from app.tools.vector_search import DocumentationSearchTool, VectorSearchTool
@@ -32,6 +33,7 @@ def build_default_registry(retriever: HybridRetriever, graph: GraphStore, memory
     registry.register(GitHubSearchTool())
     registry.register(ArxivSearchTool())
     registry.register(WebSearchTool())
+    registry.register(ProviderSearchTool())
     registry.register(CalculatorTool())
     # python_execute (app/tools/python_exec.py) is deliberately NOT
     # registered (review item #21): its language-level checks were shown
