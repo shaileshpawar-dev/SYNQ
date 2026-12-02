@@ -503,6 +503,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .plan-question input { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); }
   .agent-checklist { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 0.84rem; }
   .agent-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .mcp-config { font-size: 0.76rem; overflow-x: auto; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
   .export-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
   .export-buttons button { padding: 4px 10px; font-size: 0.78rem; }
   .live-events { list-style: none; margin: 6px 0 0; padding: 0; font-size: 0.76rem; color: var(--text-dim); }
@@ -2563,6 +2564,19 @@ function renderAboutPage() {
   TECH_STACK.forEach(t => chipRow.appendChild(el('div', { class: 'tech-chip' }, [el('div', { class: 'tech-chip-name' }, t.name), el('div', { class: 'tech-chip-note' }, t.note)])));
   techCard.appendChild(chipRow);
   page.appendChild(techCard);
+
+  // Phase 3 (G): the MCP server is a separate local process, so the
+  // dashboard can only explain how to connect it, not show its state.
+  const mcpCard = el('div', { class: 'card', style: 'margin-top: var(--sp-4);' });
+  mcpCard.appendChild(el('div', { class: 'section-head' }, el('h2', { class: 'section-title' }, 'Use SYNQ from an MCP client')));
+  mcpCard.appendChild(el('p', { class: 'muted', style: 'font-size:0.85rem; max-width:68ch;' },
+    'app/mcp_server.py gives Claude Desktop, Claude Code or any MCP client three tools: research, get_report and list_runs. '
+    + 'It runs on your machine over stdio and calls this API with your API key, so the same ownership rules and limits apply.'));
+  mcpCard.appendChild(el('pre', { class: 'mcp-config' }, JSON.stringify({ mcpServers: { synq: {
+    command: 'python', args: ['-m', 'app.mcp_server'],
+    env: { PYTHONPATH: '/path/to/synq', SYNQ_API_URL: window.location.origin, SYNQ_API_KEY: '<your API key>' },
+  } } }, null, 2)));
+  page.appendChild(mcpCard);
 }
 
 /* =====================================================================
