@@ -17,6 +17,10 @@ question was recommended "Memory / Long Term").
   - Domain anchor (phase 3): items from the built-in corpus are eligible
     only when the question names an AI system (DOMAIN_ANCHORS: agent, llm,
     ai, chatbot, rag, ...), so "episodic memory in humans" gets nothing.
+  - Recall (phase 3): a small SYNONYMS map counts "remember" as covering
+    "memory" and so on, for coverage only. With a real LLM, up to
+    MAX_RESCUE_CANDIDATES of the best-scoring dropped items join the
+    batched LLM check, and any it judges relevant are kept ("rescued").
   - Lexical score in [0, 1] for items that pass the gate (0 otherwise):
     the mean of
       * TF-IDF cosine similarity between the query and the evidence text
@@ -154,6 +158,24 @@ def _match_terms(text: str) -> list[str]:
 
 _GENERIC_STEMS = {_stem(w) for w in GENERIC_TERMS}
 
+# Phase 3 (A4, N21 partial): a small synonym map used only to decide whether
+# a query term is covered by an item (and by the built-in corpus). It never
+# adds words to the TF-IDF vectors. Keep it short and topic-neutral.
+SYNONYMS: dict[str, tuple[str, ...]] = {
+    "remember": ("memory",),
+    "memorize": ("memory",),
+    "forget": ("forgetting", "decay"),
+    "forgetting": ("forget", "decay"),
+    "recall": ("retrieval",),
+    "retrieve": ("retrieval",),
+    "sessions": ("session",),
+}
+_SYNONYM_STEMS = {_stem(k): frozenset(_stem(v) for v in vs) for k, vs in SYNONYMS.items()}
+
+
+def _covered(term: str, vocabulary) -> bool:
+    return term in vocabulary or bool(_SYNONYM_STEMS.get(term, frozenset()) & vocabulary)
+
 
 def _evidence_text(ev: Evidence) -> str:
     detail = ev.source_detail or ""
@@ -193,7 +215,8 @@ def _passes_gate(q_terms: set[str], matched: set[str], source: str, anchored: bo
     if not specific:
         # Only live sources get here: an all-generic question has no anchor.
         return bool(matched)
-    if source in SEED_SOURCES and 2 * len(specific & _seed_vocabulary()) <= len(specific):
+    covered = {t for t in specific if _covered(t, _seed_vocabulary())}
+    if source in SEED_SOURCES and 2 * len(covered) <= len(specific):
         return False
     return bool(matched & specific)
 
@@ -202,27 +225,37 @@ def _weight(terms: set[str]) -> float:
     return sum(GENERIC_WEIGHT if t in _GENERIC_STEMS else 1.0 for t in terms)
 
 
-def score_many(query: str, evidence: list[Evidence]) -> list[float]:
+def _score_details(query: str, evidence: list[Evidence]) -> list[tuple[float, float]]:
+    """(score, tf-idf cosine) per item; see the module docstring."""
     if not evidence:
         return []
     q_terms = set(_match_terms(query))
     if not q_terms:
-        return [0.0] * len(evidence)
+        return [(0.0, 0.0)] * len(evidence)
     texts = [_evidence_text(e) for e in evidence]
     # q_terms is non-empty, so the fitted vocabulary is never empty.
     matrix = TfidfVectorizer(analyzer=_match_terms, sublinear_tf=True).fit_transform([query] + texts)
     cosines = (matrix[1:] @ matrix[0].T).toarray().ravel().tolist()
 
     anchored = has_domain_anchor(query)
-    scores = []
+    # An anchor word the built-in corpus never uses ("ai") only names the
+    # domain; it must not count against built-in items' coverage.
+    seed_q_terms = (q_terms - (_ANCHOR_STEMS - _seed_vocabulary())) or q_terms
+    details = []
     for ev, text, cosine in zip(evidence, texts, cosines):
-        matched = q_terms & set(_match_terms(text))
-        if not _passes_gate(q_terms, matched, ev.source, anchored):
-            scores.append(0.0)
+        terms = seed_q_terms if ev.source in SEED_SOURCES else q_terms
+        text_terms = frozenset(_match_terms(text))
+        matched = {t for t in terms if _covered(t, text_terms)}
+        if not _passes_gate(terms, matched, ev.source, anchored):
+            details.append((0.0, cosine))
             continue
-        coverage = _weight(matched) / _weight(q_terms)
-        scores.append(round(min(1.0, max(0.0, 0.5 * cosine + 0.5 * coverage)), 4))
-    return scores
+        coverage = _weight(matched) / _weight(terms)
+        details.append((round(min(1.0, max(0.0, 0.5 * cosine + 0.5 * coverage)), 4), cosine))
+    return details
+
+
+def score_many(query: str, evidence: list[Evidence]) -> list[float]:
+    return [s for s, _ in _score_details(query, evidence)]
 
 
 def score(query: str, evidence: Evidence) -> float:
@@ -249,29 +282,50 @@ def _llm_check(query: str, items: list[tuple[str, Evidence]], llm) -> dict[str, 
     return verdicts
 
 
+# Phase 3 (A4): with a real LLM, up to this many of the best-scoring dropped
+# items go into the same batched check, so the model can rescue them.
+MAX_RESCUE_CANDIDATES = 10
+
+
 def filter_agent_results(query: str, agent_results: list[AgentResult], llm=None) -> tuple[list[AgentResult], dict]:
     """Returns agent results with irrelevant evidence removed, plus stats:
     {"relevance_method", "min_score", "considered", "kept", "dropped",
-     "dropped_lexical", "dropped_llm", "llm_error"}."""
+     "dropped_lexical", "dropped_llm", "rescued", "llm_error"}."""
     threshold = min_score()
     flat = [(ri, ei, ev) for ri, r in enumerate(agent_results) if r.success for ei, ev in enumerate(r.evidence)]
-    scores = score_many(query, [ev for _, _, ev in flat])
-    keep = {(ri, ei) for (ri, ei, _), s in zip(flat, scores) if s >= threshold}
+    details = _score_details(query, [ev for _, _, ev in flat])
+    keep = {(ri, ei) for (ri, ei, _), (s, _) in zip(flat, details) if s >= threshold}
     dropped_lexical = len(flat) - len(keep)
 
-    method, llm_error, dropped_llm = "lexical", None, 0
-    if llm is not None and getattr(llm, "name", "") != "stub:deterministic" and keep:
-        items = [(f"R{ri}E{ei}", ev) for ri, ei, ev in flat if (ri, ei) in keep]
-        try:
-            verdicts = _llm_check(query, items, llm)
-            method = "llm+lexical"
-            for (ri, ei, _), (eid, _) in zip([f for f in flat if (f[0], f[1]) in keep], items):
-                if not verdicts.get(eid, True):
-                    keep.discard((ri, ei))
-                    dropped_llm += 1
-        except Exception as e:  # keep the lexical result, and say so
-            llm_error = f"{type(e).__name__}: {str(e)[:200]}"
-            logger.warning("LLM relevance check failed; keeping lexical result: %s", llm_error)
+    method, llm_error, dropped_llm, rescued = "lexical", None, 0, 0
+    if llm is not None and getattr(llm, "name", "") != "stub:deterministic":
+        # Rescue candidates share at least one word with the query (cosine
+        # > 0). Built-in corpus items are never rescued for a question with
+        # no AI-system anchor: that rule is deliberate, not a near miss.
+        anchored = has_domain_anchor(query)
+        candidates = sorted(
+            ((s, cos, ri, ei) for (ri, ei, ev), (s, cos) in zip(flat, details)
+             if (ri, ei) not in keep and cos > 0 and (anchored or ev.source not in SEED_SOURCES)),
+            key=lambda c: (-c[0], -c[1], c[2], c[3]),
+        )[:MAX_RESCUE_CANDIDATES]
+        rescue = {(ri, ei) for _, _, ri, ei in candidates}
+        items = [(f"R{ri}E{ei}", ev) for ri, ei, ev in flat if (ri, ei) in keep or (ri, ei) in rescue]
+        if items:
+            try:
+                verdicts = _llm_check(query, items, llm)
+                method = "llm+lexical"
+                for eid, _ in items:
+                    ri, ei = (int(x) for x in eid[1:].split("E"))
+                    relevant = verdicts.get(eid, True)
+                    if (ri, ei) in keep and not relevant:
+                        keep.discard((ri, ei))
+                        dropped_llm += 1
+                    elif (ri, ei) in rescue and relevant:
+                        keep.add((ri, ei))
+                        rescued += 1
+            except Exception as e:  # keep the lexical result, and say so
+                llm_error = f"{type(e).__name__}: {str(e)[:200]}"
+                logger.warning("LLM relevance check failed; keeping lexical result: %s", llm_error)
 
     filtered = []
     for ri, r in enumerate(agent_results):
@@ -286,6 +340,7 @@ def filter_agent_results(query: str, agent_results: list[AgentResult], llm=None)
         "dropped": len(flat) - len(keep),
         "dropped_lexical": dropped_lexical,
         "dropped_llm": dropped_llm,
+        "rescued": rescued,
         "llm_error": llm_error,
     }
     return filtered, stats
