@@ -2040,7 +2040,8 @@ function technicalDetailsCard(r, trace) {
   details.appendChild(el('summary', {}, 'Technical details — raw metrics, tool calls, and trace'));
   const ev = r.eval_scores || {};
   const rows = [
-    ['Faithfulness', ev.faithfulness], ['Hallucination rate', ev.hallucination_rate],
+    ['Faithfulness', ev.faithfulness == null ? 'n/a' : ev.faithfulness],
+    ['Hallucination rate', ev.hallucination_rate == null ? 'n/a' : ev.hallucination_rate],
     ['Citation accuracy', ev.citation_accuracy], ['Retrieval quality (heuristic)', ev.retrieval_quality],
     ['Planning efficiency', ev.planning_efficiency], ['Tool usage quality', ev.tool_usage_quality],
     ['LLM calls', ev.llm_call_count], ['Tokens (in/out)', ev.input_tokens != null ? `${ev.input_tokens} / ${ev.output_tokens}` : '—'],
