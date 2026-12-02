@@ -496,6 +496,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .researching-strip .label { font-weight: 700; font-size: 0.88rem; color: var(--highlight); }
   .researching-strip .sub { color: var(--text-dim); font-size: 0.78rem; margin-top: 1px; }
+  .export-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+  .export-buttons button { padding: 4px 10px; font-size: 0.78rem; }
   .live-events { list-style: none; margin: 6px 0 0; padding: 0; font-size: 0.76rem; color: var(--text-dim); }
   .live-events li { padding: 1px 0; }
   .live-events li:first-child { color: var(--text); }
@@ -2009,7 +2011,14 @@ function agentDetailPanel(key, agentCalls) {
 ===================================================================== */
 function reportCard(r) {
   const card = el('div', { class: 'card' });
-  card.appendChild(el('div', { class: 'section-head' }, el('h2', { class: 'section-title' }, 'Research Report')));
+  const runId = state.selectedRunId;
+  const exportBtns = el('div', { class: 'export-buttons', role: 'group', 'aria-label': 'Download the report' },
+    [['md', 'Markdown'], ['docx', 'Word'], ['pdf', 'PDF']].map(([fmt, label]) => {
+      const b = el('button', { class: 'btn-secondary', type: 'button' }, label);
+      b.addEventListener('click', () => exportReport(runId, fmt, b));
+      return b;
+    }));
+  card.appendChild(el('div', { class: 'section-head' }, [el('h2', { class: 'section-title' }, 'Research Report'), exportBtns]));
   const stats = el('div', { class: 'run-stat-row', style: 'margin-bottom: var(--sp-4);' });
   if (r.confidence != null) stats.appendChild(statChip('activity', `${r.confidence.toFixed(2)} confidence`));
   if (r.evidence) stats.appendChild(statChip('layers', `${r.evidence.length} evidence items`));
@@ -2020,6 +2029,32 @@ function reportCard(r) {
   body.innerHTML = renderMarkdown(r.final_report_markdown);
   card.appendChild(body);
   return card;
+}
+
+/* Phase 3 (E): downloads go through fetch() so the X-API-Key header is sent. */
+async function exportReport(runId, fmt, button) {
+  if (!runId) return;
+  if (button) button.disabled = true;
+  try {
+    const resp = await fetch(`/research/${runId}/export?format=${fmt}`, { headers: withApiKey({}) });
+    if (!resp.ok) {
+      let detail = null;
+      try { detail = (await resp.json()).detail; } catch (e) { /* not JSON */ }
+      showToast(writeErrorMessage(resp.status, detail, 'export reports')
+        || (typeof detail === 'string' && detail) || `Export failed (HTTP ${resp.status}).`, 'err');
+      return;
+    }
+    const blob = await resp.blob();
+    const match = /filename="([^"]+)"/.exec(resp.headers.get('Content-Disposition') || '');
+    const a = el('a', { href: URL.createObjectURL(blob), download: match ? match[1] : `synq-report.${fmt}` });
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  } catch (e) {
+    showToast('Export failed: could not reach the server.', 'err');
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 
 function evidenceCard(r) {

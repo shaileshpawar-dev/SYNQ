@@ -59,6 +59,7 @@ from app.api.security import (
     require_api_key,
 )
 from app.core import evaluation
+from app.core import export as report_export
 from app.core.documents import MAX_UPLOAD_BYTES, DocumentError, safe_display_name
 from app.core.documents import extract as extract_document
 from app.core.fusion import NEGATIVE_MARKERS, POSITIVE_MARKERS, extract_keywords
@@ -373,6 +374,19 @@ def get_research_report(run_id: str, caller: Caller = Depends(require_api_key)) 
     job = _require_completed(run_id, caller)
     return {"run_id": run_id, "final_report_markdown": job.result["final_report_markdown"],
             "confidence": job.result["confidence"], "reasoning_model_used": job.result["reasoning_model_used"]}
+
+
+@app.get("/research/{run_id}/export")
+def export_research_report(run_id: str, format: str = Query("md", pattern="^(md|docx|pdf)$"),
+                           caller: Caller = Depends(require_api_key)) -> Response:
+    """Phase 3 (E): the completed report as Markdown (the stored report as
+    is), Word or PDF. The download filename comes from the run id only."""
+    job = _require_completed(run_id, caller)
+    media_type, _ = report_export.FORMATS[format]
+    body = report_export.export(job, format)
+    name = report_export.filename(job.run_id, format)
+    return Response(content=body, media_type=media_type,
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.get("/research/{run_id}/evidence")
