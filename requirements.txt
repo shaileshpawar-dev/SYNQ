@@ -18,3 +18,9 @@ psycopg[binary]>=3.2
 pgvector>=0.5
 boto3>=1.35
 google-genai>=1.0
+# Phase 3: document upload (pypdf, python-docx), report export (python-docx, fpdf2),
+# MCP server (mcp, which also brings python-multipart for FastAPI uploads).
+pypdf==7.2.0
+python-docx==1.2.0
+fpdf2==2.9.0
+mcp==2.3.0
