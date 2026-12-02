@@ -186,7 +186,9 @@ def test_arxiv_agent_degrades_gracefully_on_failure():
 
 
 def test_full_pipeline_populates_eval_scores_and_timings():
-    state = run_pipeline("Compare memory architectures and recommend one")
+    # Phase 3 (A3): "for AI agents" added. Without an AI-system anchor the
+    # built-in corpus no longer answers, so the run had no claims to score.
+    state = run_pipeline("Compare memory architectures for AI agents and recommend one")
     assert state.eval_scores is not None
     assert state.eval_scores.faithfulness is not None
     assert state.eval_scores.cost_usd == 0.0  # stub LLM, no key configured

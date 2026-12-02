@@ -11,8 +11,12 @@ question was recommended "Memory / Long Term").
     (everything else: product names, technical nouns). When the question
     has any specific term, an item must match at least one of them;
     generic matches never stand in for it. When the question is made only
-    of generic words, one match is enough for live sources, but items from
-    the built-in corpus (SEED_SOURCES) need two distinct matches.
+    of generic words, one match is enough (live sources only: see the
+    anchor rule below). Short technical terms on the SHORT_TERMS allowlist
+    (go, c#, c++, ai, ml, ...) are content terms despite their length (N25).
+  - Domain anchor (phase 3): items from the built-in corpus are eligible
+    only when the question names an AI system (DOMAIN_ANCHORS: agent, llm,
+    ai, chatbot, rag, ...), so "episodic memory in humans" gets nothing.
   - Lexical score in [0, 1] for items that pass the gate (0 otherwise):
     the mean of
       * TF-IDF cosine similarity between the query and the evidence text
@@ -163,10 +167,32 @@ def _seed_vocabulary() -> frozenset[str]:
     return frozenset(t for doc in SEED_DOCS for t in _match_terms(f"{doc['title']} {doc['text']}"))
 
 
-def _passes_gate(q_terms: set[str], matched: set[str], source: str) -> bool:
+# Phase 3 (A3): the built-in corpus is about memory for AI systems, so its
+# items are eligible only when the question names an AI system. Without
+# this, "What is episodic memory in humans?" kept 8 agent-memory items:
+# the corpus covers "episodic" and "memory", and only "humans" was new.
+# Compared on stems, so plurals (agents, LLMs, chatbots) count too;
+# hyphenated words ("multi-agent", "retrieval-augmented") are checked
+# both whole and split.
+DOMAIN_ANCHORS = frozenset({
+    "agent", "agentic", "ai", "llm", "chatbot", "assistant", "copilot", "gpt", "rag",
+    "retrieval-augmented", "langgraph", "langchain", "llamaindex", "memgpt", "letta",
+})
+_ANCHOR_STEMS = frozenset(_stem(w) for w in DOMAIN_ANCHORS)
+
+
+def has_domain_anchor(query: str) -> bool:
+    words = content_terms(query) + content_terms((query or "").replace("-", " "))
+    return any(_stem(w) in _ANCHOR_STEMS or w in DOMAIN_ANCHORS for w in words)
+
+
+def _passes_gate(q_terms: set[str], matched: set[str], source: str, anchored: bool = True) -> bool:
+    if source in SEED_SOURCES and not anchored:
+        return False
     specific = q_terms - _GENERIC_STEMS
     if not specific:
-        return len(matched) >= (2 if source in SEED_SOURCES else 1)
+        # Only live sources get here: an all-generic question has no anchor.
+        return bool(matched)
     if source in SEED_SOURCES and 2 * len(specific & _seed_vocabulary()) <= len(specific):
         return False
     return bool(matched & specific)
@@ -187,10 +213,11 @@ def score_many(query: str, evidence: list[Evidence]) -> list[float]:
     matrix = TfidfVectorizer(analyzer=_match_terms, sublinear_tf=True).fit_transform([query] + texts)
     cosines = (matrix[1:] @ matrix[0].T).toarray().ravel().tolist()
 
+    anchored = has_domain_anchor(query)
     scores = []
     for ev, text, cosine in zip(evidence, texts, cosines):
         matched = q_terms & set(_match_terms(text))
-        if not _passes_gate(q_terms, matched, ev.source):
+        if not _passes_gate(q_terms, matched, ev.source, anchored):
             scores.append(0.0)
             continue
         coverage = _weight(matched) / _weight(q_terms)
