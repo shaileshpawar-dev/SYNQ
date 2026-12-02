@@ -25,7 +25,7 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [538 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [712 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · [your own documents, live progress, Markdown/Word/PDF export, plan approval and an MCP server](#your-documents-live-progress-export-plan-mode-and-mcp-phase-3) · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
 
 ## Quickstart (Docker Compose, verified)
 
@@ -78,7 +78,7 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests -q -rs` — **538 passed, 0 skipped** on Python
+Run tests: `pytest tests -q -rs` — **712 passed, 0 skipped** on Python
 3.12 (CI's version; on Python 3.13 the embedded-Postgres tests skip
 because `pgserver` has no wheel there — see ["Dev environment
 notes"](#dev-environment-notes)). The suite is hermetic:
@@ -288,7 +288,7 @@ and-unit-tested-only.
 | FastAPI service — `/research` (async, 202+background), `/research/{run_id}` (+`/status`,`/report`,`/evidence`,`/metrics`,`/trace`), `/health`, `/runs`, `/stats`, `/dashboard` | ✅ Real, tested, all target-spec endpoints present |
 | GitHub Agent | ✅ Real live call to `api.github.com` — can be rate-limited unauthenticated (see below) |
 | Hybrid search, reranker, multi-hop, GraphRAG | ✅ Real, tested, wired into the live retrieval path — reranker is lexical, **not neural** (no HF cross-encoder weights fetched; disclosed, not hidden) |
-| Parent-child retrieval + extractive context compression (`app/core/parent_child.py`) | ⚠️ Real, unit-tested (sentence-level chunking, parent-text lookup, query-relevance scoring all correct) — found during a portfolio audit to be **implemented but never called from the live pipeline**, a documentation mismatch this table previously didn't disclose. Tests added; not yet wired into `HybridRetriever`/`ResearchAgent` |
+| Parent-child retrieval + extractive context compression (`app/core/parent_child.py`) | ⚠️ Real, unit-tested (sentence-level chunking, parent-text lookup, query-relevance scoring all correct) — found during a portfolio audit to be **implemented but never called from the live pipeline**, a documentation mismatch this table previously didn't disclose. Tests added. Phase 3: now live for **uploaded documents** (the Document Agent searches them through it); the built-in corpus path (`HybridRetriever`/`ResearchAgent`) still doesn't use it |
 | Four-tier memory (working/episodic/semantic/long-term-profile) | ✅ Real, tested — semantic tier merges across runs by concept (support-weighted confidence), retrieved selectively during planning |
 | Evaluation layer — 8 metrics: faithfulness, hallucination_rate, citation_accuracy, retrieval_quality, planning_efficiency, tool_usage_quality, cost_usd, latency_ms | ✅ Real, tested — computed from each run's own claims/evidence/plan/tool-calls/token-usage, never synthetic |
 | Cumulative LLM usage accounting (`llm_calls`, cost/tokens across every call in a run) | ✅ Real, tested — previously only the *last* LLM call's usage was tracked; fixed and regression-tested |
@@ -548,6 +548,120 @@ one retry on a 5xx or timeout; a 4xx isn't retried. ⚠️ The adapters are
 unit-tested against mocked responses only: no real provider key was used
 in this environment.
 
+## Your documents, live progress, export, plan mode and MCP (Phase 3)
+
+All of these need an API key (`X-API-Key`), and every one is scoped to the
+caller: you see and act on your own runs and documents only; the admin key
+sees all of them.
+
+### Your documents (private knowledge base)
+
+`POST /documents` (multipart field `file`) uploads a `.txt`, `.md`, `.pdf`
+or `.docx`; `GET /documents` lists yours; `DELETE /documents/{doc_id}`
+removes one (owner or admin). The type comes from the file's bytes, not its
+name (anything else is a 415). Limits: 10 MB per file (413), 300 PDF pages,
+2 million characters of text (longer text is truncated and flagged);
+encrypted PDFs and files with no text are rejected (422). The text is split
+into chunks and indexed with the parent-child chunker
+([`app/core/parent_child.py`](app/core/parent_child.py)) in its own vector
+store namespace (`data/user_documents.pkl`, or the `user_documents` table
+with pgvector), so it never mixes with the built-in corpus. When you have
+documents, the planner adds the Document Agent, and its evidence has the
+source `user_document` with the file name and chunk. The original file is
+never stored. The dashboard has a **Documents** tab.
+
+### Live progress (Server-Sent Events)
+
+`GET /research/{id}/events` is a `text/event-stream` with one event per
+stage start and finish (`stage_started`, `stage_finished` with
+`duration_ms`) and per agent (`agent_finished` with its evidence count), a
+`heartbeat` every 15 s when nothing happens, and a final `done` or `failed`
+event, after which the stream closes. A plan waiting for approval sends
+`awaiting_approval` and closes. Events are stored in the job store
+(`job_events`), so a reconnecting client can send `Last-Event-ID` to resume.
+
+```bash
+curl -N -H "X-API-Key: $KEY" http://localhost:8000/research/$RUN_ID/events
+```
+
+The dashboard reads the stream with `fetch()` (the browser's `EventSource`
+can't send the `X-API-Key` header) and falls back to polling every 1.2 s if
+the stream can't be opened.
+
+### Report export
+
+`GET /research/{id}/export?format=md|docx|pdf` downloads a finished
+report (409 until it finishes) as `synq-report-<run id>.<ext>`. Markdown is
+the stored report; Word and PDF keep its headings, tables and lists and add
+an Evidence table with citation ids. The PDF uses the bundled DejaVu Sans
+([`app/assets/fonts`](app/assets/fonts), licence included). Characters it
+has no glyph for (Chinese, Japanese, Devanagari, emoji, ...) are replaced
+with `?`, and a note at the top of the PDF says how many; the Markdown and
+Word exports keep them. The report card in the dashboard has Markdown /
+Word / PDF buttons.
+
+### Plan mode: review the plan before anything runs
+
+Send `"mode": "plan"` to `POST /research` (the default stays `"auto"`). The
+run stops after planning with status `awaiting_approval`; its `result.plan_review`
+holds the plan, the proposed agents and up to three clarifying questions.
+The questions come from the LLM when a real one is configured; otherwise a
+heuristic asks only when the question is vague (fewer than four content
+words, or "best"/"latest" with no time frame or scope). Then:
+
+```bash
+curl -X POST -H "X-API-Key: $KEY" -H "content-type: application/json" \
+  -d '{"answers": {"q1": "the last 12 months"}, "agents": ["research_agent", "arxiv_agent"]}' \
+  http://localhost:8000/research/$RUN_ID/approve
+```
+
+Answers are added to the question as context; `agents` must be a
+non-empty subset of the proposed ones (default: all). A waiting plan
+doesn't count toward `MAX_CONCURRENT_JOBS` until it is approved (creating
+it does count toward the per-client rate limit). Plans not approved
+within 24 hours expire: the approve call refuses them, and the startup
+stale-job recovery marks them failed. In the dashboard, tick **Review plan
+first** before starting; the run page then shows the plan, the questions
+and an agent checklist.
+
+### MCP server (Claude Desktop, Claude Code, any MCP client)
+
+[`app/mcp_server.py`](app/mcp_server.py) is an MCP server over stdio with
+three tools: `research(query, wait_seconds=120)` (starts a run, waits up to
+`wait_seconds`, max 900, and returns the cited report, or the run id and
+status on timeout), `get_report(run_id)` and `list_runs(limit=10)`. It is a
+client of the HTTP API (it never imports the pipeline), so a SYNQ server
+must be running and the usual auth, ownership and limits apply. It reads
+two variables, set in the MCP client's config, not on the server:
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `SYNQ_API_URL` | `http://localhost:8000` | Where the SYNQ API is |
+| `SYNQ_API_KEY` | (none) | One of the keys in `SYNQ_API_KEYS`; runs are created as that user |
+
+Claude Desktop (`claude_desktop_config.json`), with the repo's Python
+environment:
+
+```json
+{
+  "mcpServers": {
+    "synq": {
+      "command": "C:\\path\\to\\airw\\.venv312\\Scripts\\python.exe",
+      "args": ["-m", "app.mcp_server"],
+      "env": {
+        "PYTHONPATH": "C:\\path\\to\\airw",
+        "SYNQ_API_URL": "http://localhost:8000",
+        "SYNQ_API_KEY": "your-synq-user-key"
+      }
+    }
+  }
+}
+```
+
+On macOS/Linux use `.venv/bin/python`. ⚠️ The tools are tested against a
+mocked HTTP API only; no MCP client (Claude Desktop) was connected to it in
+this environment.
+
 ## Security
 
 ### API keys and rate limits
@@ -678,7 +792,7 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests -q -rs` (Python 3.12) — **538 passed, 0 skipped**, with
+- `pytest tests -q -rs` (Python 3.12) — **712 passed, 0 skipped**, with
   no network access and no provider keys.
 - `ruff check app tests` — clean.
 - `terraform fmt` / `init` / `validate` / `plan` / `apply` — all run
@@ -702,10 +816,17 @@ Tracked honestly rather than left implicit:
   AWS Support case to resolve. Not a code, IAM, or Terraform gap.
 - **WebSearchAgent**: not execution-verified with a live Anthropic API
   key — unit-tested against a mocked client only.
-- **GitHub search**: real live calls work, but unauthenticated
+- **GitHub search**: real live calls work. Without `GITHUB_TOKEN`,
   `api.github.com` access is rate-limited; the agent degrades
   gracefully (returns no evidence, doesn't fail the run) but results
-  can be inconsistent run to run for that reason.
+  can be inconsistent run to run for that reason. With the token set,
+  requests are authenticated (Phase 3), but no real token was used to
+  verify that in this environment.
+- **Search providers, MCP server, dashboard (Phase 3)**: the provider
+  adapters and the MCP tools are tested against mocked HTTP only (no
+  real provider key, no MCP client connected). The new dashboard parts
+  (documents, live events, export buttons, plan review) pass
+  `node --check`, but no browser was used to click through them.
 - **Reranking**: still lexical (BM25-style), not a neural cross-
   encoder — disclosed via the reranker's own inspectable `signals`
   dict, not hidden behind a generic score.
@@ -714,8 +835,9 @@ Tracked honestly rather than left implicit:
   it) hasn't been execution-verified against it yet — `GRAPH_STORE_
   BACKEND` defaults to the already-verified local NetworkX path.
 - **Parent-child retrieval + context compression** (`app/core/
-  parent_child.py`): real, unit-tested, but not yet wired into the live
-  `HybridRetriever`/agent path — see the status table above.
+  parent_child.py`): wired in for uploaded documents (Phase 3), but not
+  yet into the built-in corpus path (`HybridRetriever`) — see the status
+  table above.
 
 ## LLM providers
 
@@ -1062,7 +1184,7 @@ app/
   tools/      # Tool registry: calculator, sql_execute, vector_search (python_execute exists but is unregistered — see Security),
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app + HTML observability dashboard
-tests/        # pytest suite — 538 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
+tests/        # pytest suite — 712 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
               # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
               # real AWS account (see "AWS deployment"), not just validated
