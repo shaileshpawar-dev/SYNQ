@@ -638,10 +638,42 @@ async def upload_document(file: UploadFile = File(...), caller: Caller = Depends
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     try:
         doc = await run_in_threadpool(extract_document, data)
+        return await run_in_threadpool(get_document_store().add, caller.user_id,
+                                       safe_display_name(file.filename), len(data), doc)
     except DocumentError as e:
         raise HTTPException(status_code=e.status, detail=e.message) from None
-    return await run_in_threadpool(get_document_store().add, caller.user_id,
-                                   safe_display_name(file.filename), len(data), doc)
+
+
+# Multipart overhead allowed on top of the file itself.
+UPLOAD_BODY_SLACK_BYTES = 64 * 1024
+
+
+class _RejectOversizedUploads:
+    """FastAPI parses a multipart body (spooling files to disk) before it
+    runs the auth dependency or the route, so an upload whose declared
+    Content-Length is over the limit is refused here, before any of it is
+    read. Plain ASGI (not BaseHTTPMiddleware), so streamed responses such
+    as the SSE events route pass through untouched."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] == "POST" and scope["path"] == "/documents":
+            headers = dict(scope.get("headers") or [])
+            try:
+                declared = int(headers.get(b"content-length", b"0"))
+            except ValueError:
+                declared = 0
+            if declared > MAX_UPLOAD_BYTES + UPLOAD_BODY_SLACK_BYTES:
+                from fastapi.responses import JSONResponse
+                response = JSONResponse(status_code=413, content={"detail": "file too large: the limit is 10 MB"})
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_RejectOversizedUploads)
 
 
 @app.get("/documents")

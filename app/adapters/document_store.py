@@ -9,6 +9,12 @@ chunks, so there is no second table to keep in step.
 
 Visibility: a user sees and searches only their own documents. The admin
 (user_id "admin", the identity of SYNQ_ADMIN_API_KEY) sees all of them.
+
+Writes (add, delete) reload the store from its backend inside one lock and
+persist before releasing it, so two uploads in flight can't overwrite each
+other's chunks (the FAISS backend is a single pickle file). Each user has
+a quota (MAX_DOCUMENTS_PER_USER documents, MAX_CHARS_PER_USER characters
+of text), so one key can't grow the store without bound.
 """
 
 from __future__ import annotations
@@ -18,7 +24,7 @@ import uuid
 from datetime import datetime, timezone
 
 from app.adapters.vector_store import VectorStore, get_document_vector_store
-from app.core.documents import ExtractedDocument, chunk_text
+from app.core.documents import DocumentError, ExtractedDocument, chunk_text
 from app.core.parent_child import (
     build_child_index,
     compress_evidence_text,
@@ -31,13 +37,34 @@ ADMIN_USER_ID = "admin"
 _DOC_FIELDS = ("doc_id", "user_id", "filename", "kind", "size_bytes", "pages", "chars", "chunks",
                "truncated", "uploaded_at")
 _LOCK = threading.Lock()
+MAX_DOCUMENTS_PER_USER = 50
+MAX_CHARS_PER_USER = 5_000_000
 
 
 class DocumentStore:
     def __init__(self, store: VectorStore | None = None):
+        # An injected store is used as is; otherwise every write reloads
+        # from the backend under the lock (see the module docstring).
+        self._factory = None if store is not None else get_document_vector_store
         self._store = store or get_document_vector_store()
 
+    def _reload(self) -> None:
+        if self._factory is not None:
+            self._store = self._factory()
+
     def add(self, user_id: str, filename: str, size_bytes: int, doc: ExtractedDocument) -> dict:
+        with _LOCK:
+            self._reload()
+            mine = self.list(user_id)
+            if len(mine) >= MAX_DOCUMENTS_PER_USER:
+                raise DocumentError(413, f"document quota reached: at most {MAX_DOCUMENTS_PER_USER} documents "
+                                         "per user; delete one first")
+            if sum(d["chars"] or 0 for d in mine) + len(doc.text) > MAX_CHARS_PER_USER:
+                raise DocumentError(413, f"storage quota reached: at most {MAX_CHARS_PER_USER:,} characters of "
+                                         "text per user; delete a document first")
+            return self._add_locked(user_id, filename, size_bytes, doc)
+
+    def _add_locked(self, user_id: str, filename: str, size_bytes: int, doc: ExtractedDocument) -> dict:
         doc_id = uuid.uuid4().hex[:12]
         chunks = chunk_text(doc.text)
         meta = {
@@ -47,16 +74,14 @@ class DocumentStore:
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
         }
         items = [(f"{doc_id}:{i}", text, {**meta, "chunk_index": i}) for i, text in enumerate(chunks)]
-        with _LOCK:
-            self._store.add_many(items)
-            self._store.persist()
+        self._store.add_many(items)
+        self._store.persist()
         return {k: meta[k] for k in _DOC_FIELDS}
 
     def _chunks(self, user_id: str | None) -> list[dict]:
         """user_id None = every user's chunks."""
-        return [d for d in self._store.all_docs()
-                if d["metadata"].get("source_type") == SOURCE_TYPE
-                and (user_id is None or d["metadata"].get("user_id") == user_id)]
+        docs = self._store.all_docs() if user_id is None else self._store.docs_where("user_id", user_id)
+        return [d for d in docs if d["metadata"].get("source_type") == SOURCE_TYPE]
 
     def list(self, user_id: str | None) -> list[dict]:
         docs: dict[str, dict] = {}
@@ -70,6 +95,7 @@ class DocumentStore:
 
     def delete(self, doc_id: str) -> int:
         with _LOCK:
+            self._reload()
             removed = self._store.delete_where("doc_id", doc_id)
             self._store.persist()
         return removed

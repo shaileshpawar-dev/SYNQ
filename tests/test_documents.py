@@ -281,3 +281,53 @@ def test_dashboard_has_a_documents_panel():
     for needle in ('data-tab="documents"', "renderDocumentsPage", "fetch('/documents'", "user_document",
                    "Uploaded document"):
         assert needle in DASHBOARD_HTML
+
+
+# --- self-review fixes: concurrent writes, memory, quotas, early size check ------------------
+
+def test_concurrent_uploads_through_separate_instances_keep_both():
+    """Two requests in flight each hold a DocumentStore loaded before the
+    other wrote. Before the fix the last persist won and one upload vanished."""
+    first, second = DocumentStore(), DocumentStore()
+    first.add("alice", "a.txt", 1, d.extract(b"Alice notes on Raft."))
+    second.add("bob", "b.txt", 1, d.extract(b"Bob notes on Paxos."))
+    assert {x["filename"] for x in DocumentStore().list(None)} == {"a.txt", "b.txt"}
+
+
+def test_a_stale_instance_cannot_resurrect_a_deleted_document():
+    doc_id = DocumentStore().add("alice", "a.txt", 1, d.extract(b"Alice notes on Raft."))["doc_id"]
+    uploader = DocumentStore()            # loaded while a.txt still exists
+    DocumentStore().delete(doc_id)
+    uploader.add("alice", "c.txt", 1, d.extract(b"More notes."))
+    assert {x["filename"] for x in DocumentStore().list(None)} == {"c.txt"}
+
+
+def test_the_document_store_never_builds_a_dense_index():
+    store = DocumentStore()
+    store.add("alice", "a.txt", 1, d.extract(("Raft elects leaders. " * 2000).encode()))
+    reloaded = DocumentStore()
+    assert reloaded.search("alice", "raft leaders")
+    assert reloaded._store._index is None  # parent-child search needs no FAISS matrix
+
+
+def test_document_count_quota(client, monkeypatch):
+    from app.adapters import document_store
+    monkeypatch.setattr(document_store, "MAX_DOCUMENTS_PER_USER", 2)
+    assert _upload(client, USER_HEADERS).status_code == 201
+    assert _upload(client, USER_HEADERS).status_code == 201
+    r = _upload(client, USER_HEADERS)
+    assert r.status_code == 413 and "quota" in r.json()["detail"]
+    assert _upload(client, BOB_HEADERS).status_code == 201  # per user
+
+
+def test_text_quota(client, monkeypatch):
+    from app.adapters import document_store
+    monkeypatch.setattr(document_store, "MAX_CHARS_PER_USER", 100)
+    assert _upload(client, USER_HEADERS, data=b"a" * 60).status_code == 201
+    assert _upload(client, USER_HEADERS, data=b"b" * 60).status_code == 413
+
+
+def test_an_oversized_declared_body_is_refused_before_auth(client):
+    big = b"x" * (d.MAX_UPLOAD_BYTES + 70_000)
+    r = client.post("/documents", content=big, headers={"content-type": "multipart/form-data; boundary=zz"})
+    assert r.status_code == 413  # not 401: refused before the body is parsed

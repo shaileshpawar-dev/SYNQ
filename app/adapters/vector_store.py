@@ -1,13 +1,13 @@
-﻿"""
+"""
 Vector store adapter interface.
 
 Local dev / this sandbox: FAISS, in-process, zero external services.
 Production: PgVectorStore, backed by the Postgres+pgvector container in
-docker-compose.yml â€” **execution-verified in this build sandbox** via
+docker-compose.yml — **execution-verified in this build sandbox** via
 the `pgserver` embedded-Postgres package (real Postgres 16 + real
 pgvector extension, no Docker/root needed to test it), see
 tests/test_phase4.py. Swapping requires no changes to agents.py or
-graph.py â€” only the factory in get_vector_store() changes.
+graph.py — only the factory in get_vector_store() changes.
 """
 
 from __future__ import annotations
@@ -46,6 +46,11 @@ class VectorStore(ABC):
     def delete_where(self, field: str, value: str) -> int:
         """Deletes every doc whose metadata[field] == value; returns how many."""
 
+    def docs_where(self, field: str, value: str) -> list[dict]:
+        """Every doc whose metadata[field] == value (backends may filter
+        in the database instead of loading everything)."""
+        return [d for d in self.all_docs() if d["metadata"].get(field) == value]
+
 
 class FaissVectorStore(VectorStore):
     """
@@ -55,22 +60,34 @@ class FaissVectorStore(VectorStore):
     OpenAI / sentence-transformers) without touching the FAISS plumbing.
     """
 
-    def __init__(self, persist_path: str = "data/vector_store.pkl"):
+    def __init__(self, persist_path: str = "data/vector_store.pkl", lazy_index: bool = False):
+        """lazy_index (Phase 3 review): build the dense TF-IDF/FAISS index
+        only when search() is first called. The uploaded-document store
+        never calls search() (it uses parent-child matching), so it never
+        pays for a dense matrix over every user's chunks."""
         self._path = Path(persist_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._docs: list[dict] = []  # {id, text, metadata}
         self._vectorizer = TfidfVectorizer(stop_words="english")
         self._index: faiss.Index | None = None
+        self._lazy = lazy_index
+        self._stale = False
         if self._path.exists():
             self._load()
 
+    def _changed(self) -> None:
+        if self._lazy:
+            self._index, self._stale = None, True
+        else:
+            self._rebuild_index()
+
     def add(self, doc_id: str, text: str, metadata: dict) -> None:
         self._docs.append({"id": doc_id, "text": text, "metadata": metadata})
-        self._rebuild_index()
+        self._changed()
 
     def add_many(self, items: list[tuple[str, str, dict]]) -> None:
         self._docs.extend({"id": doc_id, "text": text, "metadata": metadata} for doc_id, text, metadata in items)
-        self._rebuild_index()
+        self._changed()
 
     def delete_where(self, field: str, value: str) -> int:
         kept = [d for d in self._docs if d["metadata"].get(field) != value]
@@ -78,10 +95,11 @@ class FaissVectorStore(VectorStore):
         if removed:
             self._docs = kept
             self._index = None
-            self._rebuild_index()
+            self._changed()
         return removed
 
     def _rebuild_index(self) -> None:
+        self._stale = False
         if not self._docs:
             return
         texts = [d["text"] for d in self._docs]
@@ -93,6 +111,8 @@ class FaissVectorStore(VectorStore):
         self._matrix = matrix
 
     def search(self, query: str, k: int = 5) -> list[dict]:
+        if self._stale:
+            self._rebuild_index()
         if not self._docs or self._index is None:
             return []
         q_vec = self._vectorizer.transform([query]).toarray().astype("float32")
@@ -119,21 +139,21 @@ class FaissVectorStore(VectorStore):
             data = pickle.load(f)
         self._docs = data["docs"]
         if self._docs:
-            self._rebuild_index()
+            self._changed()
 
 
 class PgVectorStore(VectorStore):
     """
     Real Postgres + pgvector backend. Execution-verified in this build
     sandbox against an embedded Postgres 16 with the pgvector extension
-    (via the `pgserver` package â€” real SQL, real cosine-distance ANN
-    query, no mocking) â€” see tests/test_phase4.py.
+    (via the `pgserver` package — real SQL, real cosine-distance ANN
+    query, no mocking) — see tests/test_phase4.py.
 
     Uses a fixed-dimension HashingVectorizer rather than TF-IDF: a
     pgvector column needs a fixed dimension, but TF-IDF's vocabulary
     (and therefore its vector width) grows as documents are added. This
     is a real architectural difference from FaissVectorStore, not a
-    shortcut â€” swap HashingVectorizer for a real embedding model
+    shortcut — swap HashingVectorizer for a real embedding model
     (Bedrock Titan, sentence-transformers) later without touching the
     SQL/pgvector plumbing below.
     """
@@ -195,6 +215,10 @@ class PgVectorStore(VectorStore):
         cur = self._conn.execute(f"DELETE FROM {self._table} WHERE metadata->>%s = %s", (field, value))
         return cur.rowcount
 
+    def docs_where(self, field: str, value: str) -> list[dict]:
+        rows = self._conn.execute(f"SELECT id, text, metadata FROM {self._table} WHERE metadata->>%s = %s",
+                                  (field, value)).fetchall()
+        return [{"id": r[0], "text": r[1], "metadata": r[2]} for r in rows]
 
 def get_vector_store() -> VectorStore:
     backend = os.environ.get("VECTOR_STORE_BACKEND", "faiss")
@@ -215,7 +239,7 @@ def get_document_vector_store() -> VectorStore:
     corpus seeding check and the corpus agents never see them."""
     backend = os.environ.get("VECTOR_STORE_BACKEND", "faiss")
     if backend == "faiss":
-        return FaissVectorStore(persist_path="data/user_documents.pkl")
+        return FaissVectorStore(persist_path="data/user_documents.pkl", lazy_index=True)
     if backend == "pgvector":
         dsn = os.environ.get("POSTGRES_DSN")
         if not dsn:
