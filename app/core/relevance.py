@@ -87,7 +87,7 @@ _QUERY_STOPWORDS = {
 # Common words that say little about a question's topic. Matched on stems.
 GENERIC_TERMS = {
     "latency", "performance", "performant", "speed", "fast", "faster", "fastest", "slow", "slower",
-    "cost", "cheap", "cheaper", "cheapest", "expensive", "price", "system", "data", "database",
+    "cost", "cheap", "cheaper", "cheapest", "expensive", "price", "system", "data", "database", "db",
     "store", "storage", "query", "read", "write", "run", "operate", "work", "build", "add", "update",
     "time", "long", "short", "term", "small", "large", "big", "simple", "simpler", "easy", "hard",
     "high", "low", "new", "old", "recent", "current", "typical", "typically", "common", "popular",
@@ -108,9 +108,22 @@ def min_score() -> float:
         return DEFAULT_MIN_SCORE
 
 
+# N25 (phase 3): short technical terms that are content words despite their
+# length. "c#" and "c++" keep their symbols so they stay distinct from "c".
+SHORT_TERMS = frozenset({"go", "c", "c#", "c++", "r", "ai", "ml", "ui", "ux", "db", "os", "k8s", "js", "ts"})
+_WORD = re.compile(r"[a-z0-9][a-z0-9\-]*(?:\+\+|#)?")
+
+
 def content_terms(text: str) -> list[str]:
-    words = re.findall(r"[a-z0-9][a-z0-9\-]+", (text or "").lower())
-    return [w for w in words if w not in _QUERY_STOPWORDS and len(w) > 2]
+    terms = []
+    for w in _WORD.findall((text or "").lower()):
+        if w in SHORT_TERMS:
+            terms.append(w)
+            continue
+        w = w.rstrip("+#")  # a symbol suffix only belongs to an allowlisted term
+        if len(w) > 2 and w not in _QUERY_STOPWORDS:
+            terms.append(w)
+    return terms
 
 
 def _stem(word: str) -> str:
