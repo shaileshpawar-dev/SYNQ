@@ -42,6 +42,7 @@ from app.core import (
     fusion,
     intent_analyzer,
     planner,
+    progress,
     reasoning,
     reflection,
     relevance,
@@ -65,9 +66,11 @@ def timed_node(name: str):
     def decorator(fn):
         @functools.wraps(fn)
         def wrapper(state: PipelineState) -> dict:
+            progress.emit(state.run_id, "stage_started", stage=name)
             start = time.time()
             result = fn(state)
             duration_ms = int((time.time() - start) * 1000)
+            progress.emit(state.run_id, "stage_finished", stage=name, duration_ms=duration_ms)
             timings = {**state.node_timings_ms, name: duration_ms}
             return {**result, "node_timings_ms": timings}
         return wrapper
@@ -144,10 +147,14 @@ def node_run_agents(state: PipelineState) -> dict:
     gather_tasks = [t for t in state.plan.subtasks if t.assigned_agent in agents]
     search_query = _next_search_query(state)
 
+    async def _run_one(task):
+        result = await agents[task.assigned_agent].run(task, search_query, registry, state.run_id)
+        progress.emit(state.run_id, "agent_finished", agent=result.agent_name, task_id=task.id,
+                      success=result.success, evidence_count=len(result.evidence))
+        return result
+
     async def _run_all():
-        return await asyncio.gather(*[
-            agents[t.assigned_agent].run(t, search_query, registry, state.run_id) for t in gather_tasks
-        ])
+        return await asyncio.gather(*[_run_one(t) for t in gather_tasks])
 
     results: list[AgentResult] = asyncio.run(_run_all())
     attempt = {
@@ -381,7 +388,7 @@ def get_graph():
 
 
 def run_pipeline(query: str, user_id: str = "anonymous", *,
-                  run_id: str | None = None, on_stage=None) -> PipelineState:
+                  run_id: str | None = None, on_stage=None, on_event=None) -> PipelineState:
     """
     Runs the full graph. `on_stage(node_name: str)` — optional, called
     after each node completes — is how the async API (Phase 2) reports
@@ -397,11 +404,19 @@ def run_pipeline(query: str, user_id: str = "anonymous", *,
     graph = get_graph()
     initial = PipelineState(query=query, user_id=user_id, **({"run_id": run_id} if run_id else {}))
     state_dict = initial.model_dump()
-    for update in graph.stream(initial, stream_mode="updates"):
-        for node_name, partial in update.items():
-            state_dict.update(partial)
-            if on_stage:
-                on_stage(node_name)
+    # Phase 3 (D): on_event(type, data) receives the stage/agent events
+    # from app/core/progress.py while this run is in flight.
+    if on_event:
+        progress.register(initial.run_id, on_event)
+    try:
+        for update in graph.stream(initial, stream_mode="updates"):
+            for node_name, partial in update.items():
+                state_dict.update(partial)
+                if on_stage:
+                    on_stage(node_name)
+    finally:
+        if on_event:
+            progress.unregister(initial.run_id)
     final_state = PipelineState.model_validate(state_dict)
     get_trace_store().record(final_state)  # observability persistence
     return final_state

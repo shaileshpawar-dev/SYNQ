@@ -20,9 +20,12 @@ completed yet — they don't fabricate partial results.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
 import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
 
@@ -39,7 +42,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.adapters.document_store import get_document_store
@@ -266,7 +269,8 @@ def _execute_research_job(run_id: str, query: str, user_id: str) -> None:
     job_store.mark_running(run_id)
     try:
         state = run_pipeline(query, user_id=user_id, run_id=run_id,
-                              on_stage=lambda stage: job_store.update_stage(run_id, stage))
+                              on_stage=lambda stage: job_store.update_stage(run_id, stage),
+                              on_event=lambda kind, data: job_store.add_event(run_id, kind, data))
         result = _build_result(state)
         provider_err = state.reasoning.provider_error if state.reasoning else None
         job_store.mark_completed(run_id, result, error=provider_err)
@@ -429,6 +433,72 @@ def get_trace(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
         raise HTTPException(status_code=409,
                              detail=f"run_id={run_id} is '{job.status.value}'; trace isn't available until it completes")
     raise HTTPException(status_code=404, detail=f"No trace found for run_id={run_id}")
+
+
+# Phase 3 (D): live progress over Server-Sent Events. The events come from
+# the job store (written by the pipeline's progress sink), so any API task
+# can serve the stream of a run another task is executing.
+SSE_POLL_SECONDS = 0.5
+SSE_HEARTBEAT_SECONDS = 15.0
+
+
+def _sse(event: str, data: dict, event_id: int | None = None) -> str:
+    head = f"id: {event_id}\n" if event_id is not None else ""
+    return f"{head}event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _final_event(job: ResearchJob) -> str | None:
+    """The closing event for a run that has stopped moving, else None."""
+    if job.status == JobStatus.COMPLETED:
+        quality = (job.result or {}).get("quality_gate") or {}
+        return _sse("done", {"run_id": job.run_id, "status": job.status.value,
+                             "quality_passed": quality.get("passed"), "error": job.error})
+    if job.status in (JobStatus.FAILED, JobStatus.CANCELLED):
+        return _sse("failed", {"run_id": job.run_id, "status": job.status.value, "error": job.error})
+    return None
+
+
+@app.get("/research/{run_id}/events")
+async def stream_research_events(run_id: str, request: Request,
+                                 caller: Caller = Depends(require_api_key)) -> StreamingResponse:
+    """text/event-stream: every stage start/finish and agent completion
+    recorded so far, then new ones as they happen, a heartbeat every 15 s
+    while nothing happens, and a final `done` or `failed` event before the
+    stream closes. A reconnecting client may send Last-Event-ID to resume."""
+    await run_in_threadpool(_owned_job, run_id, caller)  # 404 for unknown / not yours
+    try:
+        last_seq = max(int(request.headers.get("last-event-id", "0")), 0)
+    except ValueError:
+        last_seq = 0
+
+    async def events():
+        nonlocal last_seq
+        store = get_job_store()
+        last_sent = time.monotonic()
+        while True:
+            # Status first, then events: everything a finished run will ever
+            # emit is already stored by the time its status is terminal.
+            job = await run_in_threadpool(store.get, run_id)
+            if job is None:  # deleted mid-stream
+                yield _sse("failed", {"run_id": run_id, "status": "deleted", "error": "run was deleted"})
+                return
+            for ev in await run_in_threadpool(store.list_events, run_id, last_seq):
+                last_seq = ev["seq"]
+                yield _sse(ev["type"], {**ev["data"], "at": ev["at"]}, ev["seq"])
+                last_sent = time.monotonic()
+            final = _final_event(job)
+            if final:
+                yield final
+                return
+            if time.monotonic() - last_sent >= SSE_HEARTBEAT_SECONDS:
+                yield _sse("heartbeat", {"run_id": run_id, "status": job.status.value})
+                last_sent = time.monotonic()
+            if await request.is_disconnected():
+                return
+            await asyncio.sleep(SSE_POLL_SECONDS)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/runs")

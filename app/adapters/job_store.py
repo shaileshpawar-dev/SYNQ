@@ -79,6 +79,20 @@ class JobStore:
                 )
                 """
             )
+            # Phase 3 (D): the run's progress events, streamed by
+            # GET /research/{id}/events. seq orders them within a run.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS job_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    data_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS job_events_run ON job_events (run_id, seq)")
             conn.commit()
 
     def create(self, run_id: str, query: str, user_id: str) -> ResearchJob:
@@ -132,6 +146,24 @@ class JobStore:
             )
             conn.commit()
 
+    def add_event(self, run_id: str, event_type: str, data: dict) -> None:
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "INSERT INTO job_events (run_id, created_at, type, data_json) VALUES (?, ?, ?, ?)",
+                (run_id, _now(), event_type, json.dumps(data)),
+            )
+            conn.commit()
+
+    def list_events(self, run_id: str, after_seq: int = 0) -> list[dict]:
+        """The run's events with seq > after_seq, oldest first."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT seq, created_at, type, data_json FROM job_events "
+                "WHERE run_id = ? AND seq > ? ORDER BY seq",
+                (run_id, after_seq),
+            ).fetchall()
+        return [{"seq": r[0], "at": r[1], "type": r[2], "data": json.loads(r[3])} for r in rows]
+
     def get(self, run_id: str) -> ResearchJob | None:
         with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
@@ -146,6 +178,7 @@ class JobStore:
         rather than silently succeeding."""
         with closing(self._connect()) as conn:
             cur = conn.execute("DELETE FROM jobs WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM job_events WHERE run_id = ?", (run_id,))
             conn.commit()
             return cur.rowcount > 0
 

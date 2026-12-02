@@ -496,6 +496,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .researching-strip .label { font-weight: 700; font-size: 0.88rem; color: var(--highlight); }
   .researching-strip .sub { color: var(--text-dim); font-size: 0.78rem; margin-top: 1px; }
+  .live-events { list-style: none; margin: 6px 0 0; padding: 0; font-size: 0.76rem; color: var(--text-dim); }
+  .live-events li { padding: 1px 0; }
+  .live-events li:first-child { color: var(--text); }
 
   .error-banner { padding: var(--sp-4); border-radius: var(--radius); background: var(--err-soft); border: 1px solid var(--err-border); margin-bottom: var(--sp-4); }
   .error-banner .title { font-weight: 700; color: var(--err); margin-bottom: 4px; }
@@ -1589,9 +1592,92 @@ async function renderCommand() {
   }
 
   clearTimeout(state.pollHandle);
+  state.pollHandle = null;
+  stopOtherStreams(job.run_id);
   if (job.status === 'queued' || job.status === 'running') {
-    state.pollHandle = setTimeout(() => { if (state.selectedRunId === job.run_id) { renderCommand(); refreshRuns(); } }, 1200);
+    // Live events over SSE first; the 1.2 s poll is the fallback when the
+    // stream can't be opened or drops before the run finishes.
+    const live = liveStreams[job.run_id];
+    const streaming = live ? !live.closed : startEventStream(job.run_id);
+    if (!streaming) {
+      state.pollHandle = setTimeout(() => { if (state.selectedRunId === job.run_id) { renderCommand(); refreshRuns(); } }, 1200);
+    }
   }
+}
+
+/* =====================================================================
+   Live progress (Phase 3, D): GET /research/{id}/events read with fetch()
+   and a streamed body reader, because EventSource can't send X-API-Key.
+===================================================================== */
+const liveStreams = {};  // run_id -> { controller, events, closed, failed }
+function stopOtherStreams(runId) {
+  for (const id of Object.keys(liveStreams)) {
+    if (id !== runId) { try { liveStreams[id].controller.abort(); } catch (e) { /* already closed */ } delete liveStreams[id]; }
+  }
+}
+function startEventStream(runId) {
+  if (!window.fetch || !window.TextDecoder || !window.AbortController) return false;
+  const s = { controller: new AbortController(), events: [], closed: false, failed: false, refresh: null };
+  liveStreams[runId] = s;
+  (async () => {
+    try {
+      const resp = await fetch(`/research/${runId}/events`, {
+        headers: withApiKey({ Accept: 'text/event-stream' }), signal: s.controller.signal, cache: 'no-store',
+      });
+      if (!resp.ok || !resp.body || !resp.body.getReader) throw new Error(`stream unavailable (${resp.status})`);
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let cut;
+        while ((cut = buf.indexOf('\n\n')) >= 0) {
+          handleStreamBlock(runId, s, buf.slice(0, cut));
+          buf = buf.slice(cut + 2);
+        }
+      }
+    } catch (e) {
+      if (e.name !== 'AbortError') s.failed = true;
+    } finally {
+      s.closed = true;
+      // Done, failed, or dropped: one fresh render; renderCommand falls back
+      // to polling if the run is somehow still going.
+      if (liveStreams[runId] === s && state.selectedRunId === runId) { renderCommand(); refreshRuns(); }
+    }
+  })();
+  return true;
+}
+function handleStreamBlock(runId, s, block) {
+  let type = 'message', data = {};
+  for (const line of block.split('\n')) {
+    if (line.startsWith('event: ')) type = line.slice(7).trim();
+    else if (line.startsWith('data: ')) { try { data = JSON.parse(line.slice(6)); } catch (e) { data = {}; } }
+  }
+  if (type === 'heartbeat') return;
+  s.events.push({ type, data });
+  if (s.events.length > 60) s.events.shift();
+  clearTimeout(s.refresh);  // coalesce bursts (agents often finish together) into one render
+  s.refresh = setTimeout(() => { if (state.selectedRunId === runId && !s.closed) renderCommand(); }, 250);
+}
+function describeLiveEvent(ev) {
+  const d = ev.data || {};
+  if (ev.type === 'stage_started') return `Started: ${STAGE_LABELS[d.stage] || d.stage}`;
+  if (ev.type === 'stage_finished') return `Finished: ${STAGE_LABELS[d.stage] || d.stage} (${d.duration_ms} ms)`;
+  if (ev.type === 'agent_finished') {
+    const name = (AGENT_META[d.agent] || {}).name || d.agent;
+    return d.success ? `${name} returned ${d.evidence_count} evidence item(s)` : `${name} failed`;
+  }
+  if (ev.type === 'done') return 'Run finished';
+  if (ev.type === 'failed') return `Run failed${d.error ? ': ' + d.error : ''}`;
+  return ev.type;
+}
+function liveEventList(runId) {
+  const s = liveStreams[runId];
+  if (!s || !s.events.length) return null;
+  return el('ul', { class: 'live-events', 'aria-live': 'polite' },
+    s.events.slice(-5).reverse().map(ev => el('li', {}, describeLiveEvent(ev))));
 }
 
 async function renderFleetSnapshot() {
@@ -1633,7 +1719,8 @@ function runSummaryCard(job, r) {
     const phaseLabel = job.status === 'queued' ? 'Queued — starting shortly' : (STAGE_LABELS[job.current_stage] || 'Working');
     card.appendChild(el('div', { class: 'researching-strip' }, [
       el('span', { class: 'dot ok pulse' }),
-      el('div', {}, [el('div', { class: 'label' }, 'Researching'), el('div', { class: 'sub' }, phaseLabel)]),
+      el('div', {}, [el('div', { class: 'label' }, 'Researching'), el('div', { class: 'sub' }, phaseLabel),
+        liveEventList(job.run_id)]),
     ]));
   }
   return card;

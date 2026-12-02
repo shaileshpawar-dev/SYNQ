@@ -71,6 +71,17 @@ class PostgresJobStore:
             )
             """,
             "CREATE INDEX IF NOT EXISTS jobs_user_created ON jobs (user_id, created_at DESC)",
+            # Phase 3 (D): progress events streamed by GET /research/{id}/events.
+            """
+            CREATE TABLE IF NOT EXISTS job_events (
+                seq BIGSERIAL PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                type TEXT NOT NULL,
+                data_json TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS job_events_run ON job_events (run_id, seq)",
         ])
 
     _COLS = ("run_id", "query", "user_id", "status", "created_at", "started_at", "completed_at",
@@ -115,11 +126,25 @@ class PostgresJobStore:
         self._conn.execute("UPDATE jobs SET status = %s, completed_at = %s, error = %s WHERE run_id = %s",
                            (JobStatus.FAILED.value, _now(), error, run_id))
 
+    def add_event(self, run_id: str, event_type: str, data: dict) -> None:
+        self._conn.execute(
+            "INSERT INTO job_events (run_id, created_at, type, data_json) VALUES (%s, %s, %s, %s)",
+            (run_id, _now(), event_type, json.dumps(data)),
+        )
+
+    def list_events(self, run_id: str, after_seq: int = 0) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT seq, created_at, type, data_json FROM job_events WHERE run_id = %s AND seq > %s ORDER BY seq",
+            (run_id, after_seq),
+        ).fetchall()
+        return [{"seq": r[0], "at": r[1], "type": r[2], "data": json.loads(r[3])} for r in rows]
+
     def get(self, run_id: str) -> ResearchJob | None:
         row = self._conn.execute(f"SELECT {', '.join(self._COLS)} FROM jobs WHERE run_id = %s", (run_id,)).fetchone()
         return self._row_to_job(row) if row else None
 
     def delete(self, run_id: str) -> bool:
+        self._conn.execute("DELETE FROM job_events WHERE run_id = %s", (run_id,))
         return self._conn.execute("DELETE FROM jobs WHERE run_id = %s", (run_id,)).rowcount > 0
 
     def count_active(self, max_age_minutes: float | None = None) -> int:
