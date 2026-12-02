@@ -100,7 +100,7 @@ def test_the_stub_llm_is_not_treated_as_real():
 def test_answers_are_appended_to_the_query():
     qs = [{"id": "q1", "question": "Which time frame?"}, {"id": "q2", "question": "Which criteria?"}]
     q = clarify.query_with_answers("best db?", qs, {"q1": "last 12 months", "q2": " "})
-    assert q == "best db?\n\nClarifications from the user:\n- Which time frame? last 12 months"
+    assert q == "best db? (last 12 months)"  # answers only: question text would widen relevance
     assert clarify.query_with_answers("best db?", qs, {}) == "best db?"
 
 

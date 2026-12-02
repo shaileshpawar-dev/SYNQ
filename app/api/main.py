@@ -308,9 +308,15 @@ def _execute_research_job(run_id: str, query: str, user_id: str, allowed_agents:
 def _owned_job(run_id: str, caller: Caller) -> ResearchJob:
     """#15: a run the caller doesn't own is reported as not found (404), so
     other users' run ids can't be probed."""
-    job = get_job_store().get(run_id)
+    job_store = get_job_store()
+    job = job_store.get(run_id)
     if job is None or not caller.can_see(job.user_id):
         raise HTTPException(status_code=404, detail=f"no run found for run_id={run_id}")
+    if job.status == JobStatus.AWAITING_APPROVAL and job.created_at < plan_expiry_cutoff():
+        # Phase 3 (F), self-review finding 8: startup recovery is not the only
+        # place a plan expires; any read of an over-24 h plan expires it.
+        job_store.mark_failed(run_id, PLAN_EXPIRED_ERROR)
+        job = job_store.get(run_id)
     return job
 
 
@@ -403,6 +409,8 @@ def approve_research_plan(run_id: str, body: ApprovalRequest, background_tasks: 
     of the proposed agents (default: all of them)."""
     job = _owned_job(run_id, caller)
     if job.status != JobStatus.AWAITING_APPROVAL:
+        if job.error == PLAN_EXPIRED_ERROR:
+            raise HTTPException(status_code=409, detail=PLAN_EXPIRED_ERROR)
         raise HTTPException(status_code=409, detail=f"run_id={run_id} is '{job.status.value}', not awaiting approval")
     review = dict((job.result or {}).get("plan_review") or {})
     proposed = review.get("proposed_agents") or []
@@ -541,6 +549,10 @@ def get_trace(run_id: str, caller: Caller = Depends(require_api_key)) -> dict:
 # can serve the stream of a run another task is executing.
 SSE_POLL_SECONDS = 0.5
 SSE_HEARTBEAT_SECONDS = 15.0
+# A stream ends after this long even if the run hasn't (e.g. a run stranded
+# as "running" by a dead task): a `timeout` event, then the stream closes and
+# the dashboard falls back to polling (self-review finding 7).
+SSE_MAX_SECONDS = 3600.0
 
 
 def _sse(event: str, data: dict, event_id: int | None = None) -> str:
@@ -579,7 +591,7 @@ async def stream_research_events(run_id: str, request: Request,
     async def events():
         nonlocal last_seq
         store = get_job_store()
-        last_sent = time.monotonic()
+        last_sent = started = time.monotonic()
         while True:
             # Status first, then events: everything a finished run will ever
             # emit is already stored by the time its status is terminal.
@@ -598,6 +610,10 @@ async def stream_research_events(run_id: str, request: Request,
             if time.monotonic() - last_sent >= SSE_HEARTBEAT_SECONDS:
                 yield _sse("heartbeat", {"run_id": run_id, "status": job.status.value})
                 last_sent = time.monotonic()
+            if time.monotonic() - started >= SSE_MAX_SECONDS:
+                yield _sse("timeout", {"run_id": run_id, "status": job.status.value,
+                                       "detail": "stream lifetime reached; reconnect or poll /status"})
+                return
             if await request.is_disconnected():
                 return
             await asyncio.sleep(SSE_POLL_SECONDS)

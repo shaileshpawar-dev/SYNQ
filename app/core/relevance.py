@@ -270,7 +270,8 @@ def _llm_check(query: str, items: list[tuple[str, Evidence]], llm) -> dict[str, 
         f"Question: {query}\n\nEvidence:\n{lines}\n\n"
         'Return {"<id>": {"relevant": true|false, "reason": "<short>"}} for every id.'
     )
-    raw = llm.complete(system, prompt, max_tokens=800)
+    # ~40 tokens per verdict, so kept + rescued items can't truncate the reply.
+    raw = llm.complete(system, prompt, max_tokens=max(800, 40 * len(items) + 100))
     match = re.search(r"\{.*\}", raw, re.DOTALL)
     data = json.loads(match.group(0)) if match else {}
     verdicts = {}

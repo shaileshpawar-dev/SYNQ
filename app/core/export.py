@@ -27,6 +27,11 @@ FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 FONT_REGULAR = FONT_DIR / "DejaVuSans.ttf"
 FONT_BOLD = FONT_DIR / "DejaVuSans-Bold.ttf"
 REPLACEMENT = "?"
+# fpdf2 can't render a table row taller than a page or a line narrower than
+# one glyph: cap what reaches it (self-review finding 9). Word/Markdown keep all.
+MAX_PDF_CELL_CHARS = 1000
+MAX_PDF_BULLET_DEPTH = 6
+MAX_PDF_WORD_CHARS = 60
 FORMATS = {
     "md": ("text/markdown; charset=utf-8", "md"),
     "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
@@ -223,6 +228,19 @@ class _Sanitizer:
         return "".join(out)
 
 
+_LONG_WORD = re.compile(r"\S{%d,}" % (MAX_PDF_WORD_CHARS + 1))
+
+
+def _break_long_words(text: str) -> str:
+    return _LONG_WORD.sub(lambda m: " ".join(m.group(0)[i:i + MAX_PDF_WORD_CHARS]
+                                             for i in range(0, len(m.group(0)), MAX_PDF_WORD_CHARS)), text)
+
+
+def _pdf_cell(text: str) -> str:
+    text = _break_long_words(text)
+    return text if len(text) <= MAX_PDF_CELL_CHARS else text[:MAX_PDF_CELL_CHARS - 1] + "…"
+
+
 def _heading_style():
     from fpdf.fonts import FontFace
     return FontFace(family="DejaVu", emphasis="BOLD")
@@ -266,7 +284,7 @@ def to_pdf(job) -> bytes:
             for row in rows:
                 r = t.row()
                 for cell in row:
-                    r.cell(plain(cell))
+                    r.cell(_pdf_cell(plain(cell)))
         pdf.ln(2)
 
     if clean.replaced:
@@ -290,7 +308,7 @@ def to_pdf(job) -> bytes:
         elif block.kind == "table":
             table(block.rows)
         elif block.kind == "bullet":
-            indent = 4 + 5 * block.level
+            indent = 4 + 5 * min(block.level, MAX_PDF_BULLET_DEPTH)
             pdf.set_left_margin(base_margin + indent)
             pdf.set_x(base_margin + indent - 3.5)
             pdf.set_font("DejaVu", "", 10)

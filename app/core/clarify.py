@@ -84,12 +84,12 @@ def clarifying_questions(query: str, plan_summary: str = "", llm=None) -> tuple[
 
 def query_with_answers(query: str, questions: list[dict], answers: dict[str, str]) -> str:
     """The query the approved run researches: the original question plus
-    the user's answers as extra context."""
-    lines = []
-    for q in questions:
-        answer = (answers.get(q["id"]) or "").strip()
-        if answer:
-            lines.append(f"- {q['question']} {answer}")
-    if not lines:
+    the user's answers. Only the answers are added: the question text
+    ("Which specific aspect should the research focus on ...") would add
+    generic words that the relevance filter would then treat as part of
+    the question (self-review finding 4). The questions stay in plan_review."""
+    added = [(answers.get(q["id"]) or "").strip() for q in questions]
+    added = [a for a in added if a]
+    if not added:
         return query
-    return f"{query}\n\nClarifications from the user:\n" + "\n".join(lines)
+    return f"{query} ({'; '.join(added)})"

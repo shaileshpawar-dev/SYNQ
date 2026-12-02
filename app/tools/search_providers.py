@@ -67,11 +67,17 @@ def http_json(method: str, url: str, *, params: dict | None = None, headers: dic
             last = ProviderError(f"HTTP {resp.status_code} from {_host(url)}")
         if attempt == 1:
             time.sleep(RETRY_DELAY_S)
-    raise ProviderError(f"{_host(url)} failed after a retry: {type(last).__name__}: {last}")
+    # Our own ProviderError messages hold only the host and status. For a
+    # requests exception, only its type: its message embeds the full URL with
+    # the query string, which for PubMed carries api_key (self-review finding 5).
+    detail = str(last) if isinstance(last, ProviderError) else type(last).__name__
+    raise ProviderError(f"{_host(url)} failed after a retry: {detail}")
 
 
 def _host(url: str) -> str:
-    return url.split("/")[2] if "://" in url else url
+    """Host (and port) only: no userinfo, path or query string."""
+    host = url.split("/")[2] if "://" in url else url.split("/")[0]
+    return host.rsplit("@", 1)[-1]
 
 
 def _clip(text: str | None, n: int = 300) -> str:

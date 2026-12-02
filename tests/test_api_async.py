@@ -121,9 +121,9 @@ def test_metrics_endpoint(client):
     assert metrics.status_code == 200
     body = metrics.json()
     # Phase 3 (N23): this off-topic query yields no claims, so faithfulness
-    # is None ("n/a") rather than the old perfect 1.0; when set it's in [0, 1].
-    faithfulness = body["eval_scores"]["faithfulness"]
-    assert faithfulness is None or 0.0 <= faithfulness <= 1.0
+    # is None ("n/a") rather than the old perfect 1.0. The on-topic case,
+    # where it must be a real number, is test_metrics_faithfulness_is_a_number_with_claims.
+    assert body["eval_scores"]["faithfulness"] is None
     assert "run_agents" in body["node_timings_ms"]
     assert body["tool_call_count"] > 0
     assert body["reasoning_strategy"] in ("direct", "tree_of_thoughts+debate")
