@@ -304,7 +304,7 @@ applied, which this repository can't check.
 | 14 | Deleting a run removes its memories | done | `tests/test_stale_and_cascade.py`, `tests/test_pg_stores.py` |
 | 15 | Reads and deletes scoped to the caller | done | `tests/test_api_auth.py` |
 | 16 | `.env.example` Bedrock ID | done | `tests/test_env_example.py` |
-| 17 | README counts and features | done | Refreshed every phase |
+| 17 | README counts and features | done | Refreshed every phase; `tests/test_ci_workflow.py` and `tests/test_readme_status.py` check the README's settings table and this list |
 | 18 | Search providers, GitHub token | needs-human | `tests/test_search_providers*.py` (mocked HTTP); real provider keys not tried |
 | 19 | CloudWatch alarms + SNS email | needs-human | `tests/test_infra_alarms.py`; apply, confirm the subscription email, see an alert arrive |
 | 20 | Dashboard as static files + browser test | done | `app/static/`, `tests/test_static_dashboard.py`, `tests/test_browser_smoke.py` (Chromium) |
@@ -536,6 +536,14 @@ put it on the command line.) The instance has
 `lifecycle { ignore_changes = [password] }`, so rotating the password
 later does not show up as plan drift; update the secret and
 `airw/postgres-dsn` together when you rotate.
+
+Because Terraform no longer sets the password on the existing instance,
+a wrong value in `airw/rds-master-password` does **not** show up in the
+plan: it only lands in the generated `airw/postgres-dsn`. Earlier scoped
+deploys used a placeholder password, so before switching any store to
+Postgres, check that the secret really opens the database (for example
+with `psql` from inside the VPC, typing the password at the prompt), or
+reset the master password in RDS to the secret's value.
 
 - Put the variables on a GitHub environment named `production-plan`, with
   **no** required reviewers. Environment variables only reach jobs that
