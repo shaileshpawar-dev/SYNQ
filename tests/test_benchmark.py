@@ -123,8 +123,12 @@ class _FakeClient:
 
 
 REPORT = "Answer: Michio Sugeno.\n\n## References\n\n- [web] IEEE awards page\n"
-DONE = _Resp(200, {"result": {"final_report_markdown": REPORT, "citation_accuracy": 0.5,
-                              "eval_scores": {"cost_usd": 0.0}}})
+# The real API nests these under result["quality_gate"] (app/api/main.py
+# _build_result). An earlier version of this fake put them at the top level,
+# which hid a bug: the script then read real_inference as always False.
+DONE = _Resp(200, {"result": {"final_report_markdown": REPORT, "reasoning_model_used": "gemini:gemini-3.6-flash",
+                              "quality_gate": {"llm_inference_succeeded": True, "citation_accuracy": 0.5},
+                              "eval_scores": {"cost_usd": 0.0012}}})
 Q = {"id": "q", "problem": "Who received the IEEE Frank Rosenblatt Award in 2010?", "answer": "Michio Sugeno"}
 
 
@@ -137,6 +141,24 @@ def test_a_429_waits_for_retry_after_instead_of_counting_as_wrong():
     assert waits[0] == 30.0
     assert run["status"] == "completed" and run["correct"] is True and run["cited"] is True
     assert run["citation_accuracy"] == 0.5
+    assert run["real_inference"] is True and run["cost_usd"] == 0.0012
+
+
+def test_real_inference_and_citation_accuracy_come_from_the_quality_gate():
+    """Local-run finding: the benchmark read these from the top level of the
+    result, where the API never puts them, so a real Gemini run would have
+    been reported as 0% real inference."""
+    import inspect
+
+    import app.api.main as api
+
+    src = inspect.getsource(api._build_result)
+    assert '"quality_gate": quality_gate' in src
+    assert '"llm_inference_succeeded": llm_inference_succeeded' in src
+    assert '"citation_accuracy": citation_accuracy' in src
+    client = _FakeClient(posts=[_Resp(202, {"run_id": "r1"})], gets=[_Resp(200, {"status": "completed"}), DONE])
+    run = bench.run_question(client, Q, {}, timeout_s=5, sleep=lambda s: None)
+    assert run["real_inference"] is True
 
 
 def test_a_failing_status_poll_is_recorded_not_a_crash():

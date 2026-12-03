@@ -140,14 +140,15 @@ def run_question(client: HttpClient, question: dict, headers: dict, timeout_s: f
             status = f"result_error_{got.status_code}"
     report = result.get("final_report_markdown") or ""
     eval_scores = result.get("eval_scores") or {}
-    citation_accuracy = result.get("citation_accuracy")
+    quality = result.get("quality_gate") or {}  # where the API puts these (main._build_result)
+    citation_accuracy = quality.get("citation_accuracy")
     return {**record, "run_id": run_id, "status": status,
             "correct": status == "completed" and is_correct(question["answer"], report),
             "cited": status == "completed" and lists_a_source(report),
             "citation_accuracy": None if citation_accuracy is None else float(citation_accuracy),
             "latency_s": round(latency, 3),
             "cost_usd": float(eval_scores.get("cost_usd") or 0.0),
-            "real_inference": bool(result.get("llm_inference_succeeded")),
+            "real_inference": bool(quality.get("llm_inference_succeeded")),
             "model": result.get("reasoning_model_used") or ""}
 
 
