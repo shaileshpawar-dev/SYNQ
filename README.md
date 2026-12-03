@@ -474,7 +474,34 @@ check the plan for those before you approve it.
   `repo:<owner>/<repo>:environment:<name>`. The AWS role's trust policy
   must allow both environments, plus the branch subject that
   `build-push` uses.
-- The jobs refuse to run until `infra/backend.tf` exists (remote state).
+- The jobs refuse to run until `infra/backend.tf` exists (remote state,
+  below). The OIDC role also needs read/write on the state bucket and the
+  lock table.
+
+### Remote Terraform state
+
+State lives in S3 with DynamoDB locking (review item #10).
+[`infra/bootstrap/`](infra/bootstrap/main.tf) is a separate small stack
+that creates the bucket (`synq-tfstate-aps1-33e44193`: versioned, AES256,
+public access blocked, TLS-only policy, `prevent_destroy`) and the lock
+table (`synq-terraform-locks`: on-demand, point-in-time recovery).
+[`infra/backend.tf`](infra/backend.tf) points the main stack at them
+(key `synq/terraform.tfstate`). One-time migration from the old local
+state:
+
+```bash
+cd infra/bootstrap
+terraform init
+terraform apply            # creates only the bucket and the lock table
+cd ..
+terraform init -migrate-state   # copies infra/terraform.tfstate into S3
+terraform plan             # should show the same changes as before
+```
+
+After the migration, delete the local `infra/terraform.tfstate*` copies
+yourself (they hold every attribute in plain text). The bootstrap stack
+keeps its own tiny local state (`infra/bootstrap/terraform.tfstate`,
+git-ignored, no secrets).
 
 ### Bedrock: correctly wired, blocked by account-level access
 

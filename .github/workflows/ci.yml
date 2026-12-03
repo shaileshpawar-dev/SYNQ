@@ -70,6 +70,12 @@ jobs:
       - name: terraform validate
         working-directory: infra
         run: terraform validate
+      # The remote-state bootstrap stack (review item #10) is validated too.
+      - name: terraform init + validate (bootstrap stack)
+        working-directory: infra/bootstrap
+        run: |
+          terraform init -backend=false
+          terraform validate
 
   # ---------------------------------------------------------------------------
   # Deploy — manual only (workflow_dispatch with deploy=true), three jobs:
@@ -83,9 +89,11 @@ jobs:
   # Saved plans contain secret values in plain text, so the artifact is
   # encrypted with TFPLAN_PASSPHRASE and kept for one day only.
   #
-  # IMPORTANT: infra/ has no remote backend yet (review item #10). Until
-  # an S3 backend is configured, a CI plan starts from empty state and
-  # would try to create everything. Do not run the deploy jobs before #10.
+  # Remote state (review item #10): infra/backend.tf points at the S3
+  # bucket + DynamoDB lock table created once by infra/bootstrap. The OIDC
+  # role needs read/write on that bucket and table. Do not run the deploy
+  # jobs until the one-time bootstrap + `terraform init -migrate-state` is
+  # done (README "Remote Terraform state").
   #
   # A CI plan sees no local terraform.tfvars, so EVERY variable in
   # infra/main.tf is passed below: one left out would revert production to
