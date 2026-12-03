@@ -265,6 +265,13 @@ locals {
 
 resource "aws_ecs_cluster" "airw" {
   name = "airw-cluster"
+
+  # Review item #19: publishes RunningTaskCount/DesiredTaskCount for the
+  # "running below desired" alarm. Small extra CloudWatch cost.
+  setting {
+    name  = "containerInsights"
+    value = "enabled"
+  }
 }
 
 # Task role: what the running container is allowed to call. Includes the
@@ -765,6 +772,232 @@ resource "aws_appautoscaling_policy" "airw_api_cpu" {
     scale_in_cooldown  = 120
     scale_out_cooldown = 60
   }
+}
+
+# ---------------------------------------------------------------------------
+# Alerting (review item #19): CloudWatch alarms + a monthly AWS Budget, all
+# notifying one SNS topic with an email subscription. AWS sends a
+# confirmation email after the first apply; nothing arrives until it is
+# confirmed.
+# ---------------------------------------------------------------------------
+
+variable "alert_email" {
+  description = "Email address subscribed to the alerts SNS topic (must confirm the subscription email)"
+  type        = string
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly AWS cost budget in USD; alerts at 80% actual and 100% forecast"
+  type        = number
+  default     = 25
+}
+
+resource "aws_sns_topic" "alerts" {
+  name = "airw-alerts"
+}
+
+data "aws_iam_policy_document" "alerts_topic" {
+  statement {
+    sid       = "AllowCloudWatchAndBudgetsToPublish"
+    actions   = ["SNS:Publish"]
+    resources = [aws_sns_topic.alerts.arn]
+    principals {
+      type        = "Service"
+      identifiers = ["cloudwatch.amazonaws.com", "budgets.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}
+
+resource "aws_sns_topic_policy" "alerts" {
+  arn    = aws_sns_topic.alerts.arn
+  policy = data.aws_iam_policy_document.alerts_topic.json
+}
+
+resource "aws_sns_topic_subscription" "alerts_email" {
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
+}
+
+# 5xx responses (from the ALB itself or the app) above 5% of requests for
+# two 5-minute periods. No traffic counts as 0%.
+resource "aws_cloudwatch_metric_alarm" "alb_5xx_rate" {
+  alarm_name          = "airw-alb-5xx-rate"
+  alarm_description   = "ALB 5xx responses above 5% of requests"
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 5
+  evaluation_periods  = 2
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+
+  metric_query {
+    id          = "rate"
+    expression  = "IF(requests > 0, 100 * (FILL(elb5xx, 0) + FILL(target5xx, 0)) / requests, 0)"
+    label       = "5xx percent"
+    return_data = true
+  }
+
+  metric_query {
+    id = "requests"
+    metric {
+      namespace   = "AWS/ApplicationELB"
+      metric_name = "RequestCount"
+      dimensions  = { LoadBalancer = aws_lb.airw_api.arn_suffix }
+      period      = 300
+      stat        = "Sum"
+    }
+  }
+
+  metric_query {
+    id = "elb5xx"
+    metric {
+      namespace   = "AWS/ApplicationELB"
+      metric_name = "HTTPCode_ELB_5XX_Count"
+      dimensions  = { LoadBalancer = aws_lb.airw_api.arn_suffix }
+      period      = 300
+      stat        = "Sum"
+    }
+  }
+
+  metric_query {
+    id = "target5xx"
+    metric {
+      namespace   = "AWS/ApplicationELB"
+      metric_name = "HTTPCode_Target_5XX_Count"
+      dimensions  = { LoadBalancer = aws_lb.airw_api.arn_suffix }
+      period      = 300
+      stat        = "Sum"
+    }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "alb_unhealthy_targets" {
+  alarm_name          = "airw-alb-unhealthy-targets"
+  alarm_description   = "At least one ALB target is failing /health"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "UnHealthyHostCount"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 3
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+  dimensions = {
+    LoadBalancer = aws_lb.airw_api.arn_suffix
+    TargetGroup  = aws_lb_target_group.airw_api.arn_suffix
+  }
+}
+
+# Needs Container Insights on the cluster (RunningTaskCount and
+# DesiredTaskCount are not published without it).
+resource "aws_cloudwatch_metric_alarm" "ecs_running_below_desired" {
+  alarm_name          = "airw-ecs-running-below-desired"
+  alarm_description   = "Fewer ECS tasks running than desired for 10 minutes"
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  evaluation_periods  = 2
+  treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+
+  metric_query {
+    id          = "shortfall"
+    expression  = "desired - running"
+    label       = "Desired minus running tasks"
+    return_data = true
+  }
+
+  metric_query {
+    id = "running"
+    metric {
+      namespace   = "ECS/ContainerInsights"
+      metric_name = "RunningTaskCount"
+      dimensions = {
+        ClusterName = aws_ecs_cluster.airw.name
+        ServiceName = aws_ecs_service.airw_api.name
+      }
+      period = 300
+      stat   = "Minimum"
+    }
+  }
+
+  metric_query {
+    id = "desired"
+    metric {
+      namespace   = "ECS/ContainerInsights"
+      metric_name = "DesiredTaskCount"
+      dimensions = {
+        ClusterName = aws_ecs_cluster.airw.name
+        ServiceName = aws_ecs_service.airw_api.name
+      }
+      period = 300
+      stat   = "Maximum"
+    }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "rds_cpu_high" {
+  alarm_name          = "airw-rds-cpu-high"
+  alarm_description   = "RDS CPU above 80% for 15 minutes"
+  namespace           = "AWS/RDS"
+  metric_name         = "CPUUtilization"
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = 80
+  comparison_operator = "GreaterThanThreshold"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+  dimensions          = { DBInstanceIdentifier = aws_db_instance.airw_postgres.identifier }
+}
+
+resource "aws_cloudwatch_metric_alarm" "rds_free_storage_low" {
+  alarm_name          = "airw-rds-free-storage-low"
+  alarm_description   = "RDS free storage below 2 GiB"
+  namespace           = "AWS/RDS"
+  metric_name         = "FreeStorageSpace"
+  statistic           = "Minimum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 2147483648
+  comparison_operator = "LessThanThreshold"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+  dimensions          = { DBInstanceIdentifier = aws_db_instance.airw_postgres.identifier }
+}
+
+resource "aws_budgets_budget" "monthly" {
+  name         = "airw-monthly-cost"
+  budget_type  = "COST"
+  time_unit    = "MONTHLY"
+  limit_amount = var.monthly_budget_usd
+  limit_unit   = "USD"
+
+  notification {
+    comparison_operator       = "GREATER_THAN"
+    threshold                 = 80
+    threshold_type            = "PERCENTAGE"
+    notification_type         = "ACTUAL"
+    subscriber_sns_topic_arns = [aws_sns_topic.alerts.arn]
+  }
+
+  notification {
+    comparison_operator       = "GREATER_THAN"
+    threshold                 = 100
+    threshold_type            = "PERCENTAGE"
+    notification_type         = "FORECASTED"
+    subscriber_sns_topic_arns = [aws_sns_topic.alerts.arn]
+  }
+
+  depends_on = [aws_sns_topic_policy.alerts]
 }
 
 output "alb_dns_name" {

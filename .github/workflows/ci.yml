@@ -117,7 +117,8 @@ jobs:
   # TF_VAR_gemini_model, TF_VAR_vector_store_backend,
   # TF_VAR_memory_store_backend, TF_VAR_graph_store_backend,
   # TF_VAR_job_store_backend, TF_VAR_trace_store_backend,
-  # TF_VAR_min_capacity, TF_VAR_max_capacity.
+  # TF_VAR_min_capacity, TF_VAR_max_capacity, TF_VAR_alert_email (alarm and
+  # budget emails, review item #19), TF_VAR_monthly_budget_usd.
   # Optional variables: TF_VAR_domain_name and TF_VAR_route53_zone_id (set
   # both, or HTTPS is not configured / is removed), TF_VAR_search_providers
   # and TF_VAR_searxng_url (blank = no pluggable search providers).
@@ -210,6 +211,8 @@ jobs:
       TF_VAR_trace_store_backend: ${{ vars.TF_VAR_trace_store_backend }}
       TF_VAR_min_capacity: ${{ vars.TF_VAR_min_capacity }}
       TF_VAR_max_capacity: ${{ vars.TF_VAR_max_capacity }}
+      TF_VAR_alert_email: ${{ vars.TF_VAR_alert_email }}
+      TF_VAR_monthly_budget_usd: ${{ vars.TF_VAR_monthly_budget_usd }}
       TF_VAR_domain_name: ${{ vars.TF_VAR_domain_name }}
       TF_VAR_route53_zone_id: ${{ vars.TF_VAR_route53_zone_id }}
       TF_VAR_search_providers: ${{ vars.TF_VAR_search_providers }}
@@ -226,7 +229,7 @@ jobs:
               TF_VAR_synq_admin_api_key TF_VAR_llm_backend \
               TF_VAR_gemini_model TF_VAR_vector_store_backend TF_VAR_memory_store_backend \
               TF_VAR_graph_store_backend TF_VAR_job_store_backend TF_VAR_trace_store_backend \
-              TF_VAR_min_capacity TF_VAR_max_capacity; do
+              TF_VAR_min_capacity TF_VAR_max_capacity TF_VAR_alert_email TF_VAR_monthly_budget_usd; do
             [ -n "${!name}" ] || missing="$missing $name"
           done
           case "$TF_VAR_container_image" in

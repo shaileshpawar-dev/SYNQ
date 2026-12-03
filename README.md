@@ -390,6 +390,14 @@ digest — `git log`, `docker images`, `aws ecr describe-images`, and
 - **RDS**: PostgreSQL 16.15, `available`.
 - **ALB**: target group healthy, `/health` returns `200`.
 - **CloudWatch**: `/ecs/airw-api` log group receiving real container logs.
+- **Alarms (review item #19, written in Terraform, not yet applied)**: ALB
+  5xx above 5% of requests, any unhealthy target, fewer ECS tasks running
+  than desired (needs Container Insights, now enabled on the cluster),
+  RDS CPU above 80%, RDS free storage below 2 GiB, and an AWS Budget at
+  `monthly_budget_usd` (default 25 USD; 80% actual / 100% forecast). All
+  notify the `airw-alerts` SNS topic, which emails `alert_email`. AWS
+  sends a confirmation email after the apply; nothing arrives until you
+  click it. That the emails really arrive is not verified yet.
 - **IAM**: task role scoped to `bedrock:InvokeModel`/
   `InvokeModelWithResponseStream` on both the `foundation-model` and
   `inference-profile` resource types (see the Bedrock section below for
@@ -451,6 +459,8 @@ and names what's missing. Set these to match what production runs today:
 | `TF_VAR_trace_store_backend` | variable | `sqlite` or `postgres` |
 | `TF_VAR_min_capacity` | variable | Minimum ECS tasks (Terraform default 1) |
 | `TF_VAR_max_capacity` | variable | Maximum ECS tasks (Terraform default 4) |
+| `TF_VAR_alert_email` | variable | `alert_email`: receives alarm and budget emails (confirm the SNS subscription email after the first apply) |
+| `TF_VAR_monthly_budget_usd` | variable | `monthly_budget_usd`: monthly cost budget in USD (Terraform default 25) |
 | `TF_VAR_domain_name` | variable, optional | HTTPS domain. **If production uses one, leaving `domain_name` blank removes HTTPS** |
 | `TF_VAR_route53_zone_id` | variable, optional | Required when `domain_name` is set |
 | `TF_VAR_search_providers` | variable, optional | `search_providers`, e.g. `pubmed,semantic_scholar`; blank = none |
