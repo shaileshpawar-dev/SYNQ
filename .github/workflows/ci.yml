@@ -104,7 +104,9 @@ jobs:
   # Repository secrets: AWS_ROLE_ARN (OIDC), ECR_REPOSITORY,
   # TFPLAN_PASSPHRASE, TF_VAR_vpc_id, TF_VAR_vpc_subnet_ids,
   # TF_VAR_anthropic_api_key, TF_VAR_synq_api_keys, TF_VAR_synq_admin_api_key,
-  # TF_VAR_db_subnet_group_subnet_ids, TF_VAR_rds_master_password.
+  # TF_VAR_db_subnet_group_subnet_ids. The RDS master password is not a
+  # setting: Terraform reads it from the airw/rds-master-password secret
+  # (review item #11).
   # Optional secrets: TF_VAR_gemini_api_key (required when
   # TF_VAR_llm_backend is gemini), TF_VAR_postgres_dsn (override), and the
   # search keys TF_VAR_github_token, TF_VAR_semantic_scholar_api_key,
@@ -193,7 +195,6 @@ jobs:
       TF_VAR_gemini_api_key: ${{ secrets.TF_VAR_gemini_api_key }}
       TF_VAR_synq_api_keys: ${{ secrets.TF_VAR_synq_api_keys }}
       TF_VAR_synq_admin_api_key: ${{ secrets.TF_VAR_synq_admin_api_key }}
-      TF_VAR_rds_master_password: ${{ secrets.TF_VAR_rds_master_password }}
       TF_VAR_postgres_dsn: ${{ secrets.TF_VAR_postgres_dsn }}
       TF_VAR_github_token: ${{ secrets.TF_VAR_github_token }}
       TF_VAR_semantic_scholar_api_key: ${{ secrets.TF_VAR_semantic_scholar_api_key }}
@@ -222,7 +223,7 @@ jobs:
           missing=""
           for name in TF_VAR_aws_region TF_VAR_container_image TF_VAR_vpc_id TF_VAR_vpc_subnet_ids \
               TF_VAR_db_subnet_group_subnet_ids TF_VAR_anthropic_api_key TF_VAR_synq_api_keys \
-              TF_VAR_synq_admin_api_key TF_VAR_rds_master_password TF_VAR_llm_backend \
+              TF_VAR_synq_admin_api_key TF_VAR_llm_backend \
               TF_VAR_gemini_model TF_VAR_vector_store_backend TF_VAR_memory_store_backend \
               TF_VAR_graph_store_backend TF_VAR_job_store_backend TF_VAR_trace_store_backend \
               TF_VAR_min_capacity TF_VAR_max_capacity; do

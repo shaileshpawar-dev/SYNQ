@@ -132,7 +132,8 @@ def test_gemini_model_and_backend_are_variables(tf_text):
 def test_postgres_dsn_is_a_secret_built_from_rds(tf_text):
     version = _block(tf_text, 'resource "aws_secretsmanager_secret_version" "postgres_dsn"')
     assert "aws_db_instance.airw_postgres.endpoint" in version
-    assert "urlencode(var.rds_master_password)" in version
+    # Phase 4 A2 (#11): the password now comes from a Secrets Manager data source.
+    assert "urlencode(data.aws_secretsmanager_secret_version.rds_master_password.secret_string)" in version
     assert "sslmode=require" in version
     start = tf_text.index("base_task_secrets = [")
     base = tf_text[start:tf_text.index("gemini_task_secrets", start)]

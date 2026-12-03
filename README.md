@@ -440,7 +440,6 @@ and names what's missing. Set these to match what production runs today:
 | `TF_VAR_anthropic_api_key` | secret | Anthropic key |
 | `TF_VAR_synq_api_keys` | secret | Named user keys (`name:key,...`) |
 | `TF_VAR_synq_admin_api_key` | secret | Admin key |
-| `TF_VAR_rds_master_password` | secret | The real RDS password |
 | `TF_VAR_gemini_api_key` | secret, optional | Required when `llm_backend` is `gemini` |
 | `TF_VAR_postgres_dsn` | secret, optional | Overrides the generated `postgres_dsn` |
 | `TF_VAR_llm_backend` | variable | `anthropic`, `gemini` or `bedrock` |
@@ -464,6 +463,23 @@ and names what's missing. Set these to match what production runs today:
 
 A blank optional setting can't be told apart from a forgotten one, so
 check the plan for those before you approve it.
+
+The RDS master password is **not** a setting (review item #11). Terraform
+reads it from the Secrets Manager secret `airw/rds-master-password`
+through a data source, so every plan is a full, drift-free plan. Create
+that secret once, holding the password the instance already uses, before
+the first plan:
+
+```bash
+aws secretsmanager create-secret --region ap-south-1 \
+  --name airw/rds-master-password --secret-string file://rds-password.txt
+```
+
+(Write the password to that file yourself and delete it afterwards; never
+put it on the command line.) The instance has
+`lifecycle { ignore_changes = [password] }`, so rotating the password
+later does not show up as plan drift; update the secret and
+`airw/postgres-dsn` together when you rotate.
 
 - Put the variables on a GitHub environment named `production-plan`, with
   **no** required reviewers. Environment variables only reach jobs that
@@ -1195,7 +1211,7 @@ use (`app/adapters/pg_stores.py`). On ECS, set the Terraform variables
 `job_store_backend`, `trace_store_backend` (and `memory_store_backend`)
 to `postgres`. `POSTGRES_DSN` is injected from the `airw/postgres-dsn`
 Secrets Manager secret, which Terraform builds from the RDS endpoint
-and `rds_master_password`. Existing SQLite history is not migrated (it is
+and the `airw/rds-master-password` secret. Existing SQLite history is not migrated (it is
 ephemeral in production anyway). `storage_encrypted = true` is set on
 the RDS instance — applying it **replaces** the instance, which is only
 acceptable while it holds no real data.

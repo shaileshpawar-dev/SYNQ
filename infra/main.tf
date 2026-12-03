@@ -200,14 +200,21 @@ resource "aws_secretsmanager_secret_version" "optional" {
   secret_string = local.optional_secret_values[each.key]
 }
 
+# The RDS master password (review item #11). It is NOT a Terraform variable:
+# it lives in a Secrets Manager secret created once by hand (README "Deploying
+# from CI"), so a full plan never needs the real value passed in and never
+# drifts. The instance ignores later password changes (rotate in RDS/Secrets
+# Manager, not here).
+data "aws_secretsmanager_secret_version" "rds_master_password" {
+  secret_id = "airw/rds-master-password"
+}
+
 # POSTGRES_DSN for the Postgres job/trace/memory/vector stores (review item
-# #6), built from the RDS endpoint + master password and kept in Secrets
-# Manager instead of a plain task-definition env var. var.postgres_dsn, if
-# set, overrides it (e.g. an external database). Only USED when a *_backend
-# variable below is set to postgres/pgvector; defaults stay sqlite/faiss.
-# NOTE: with the placeholder rds_master_password used for scoped deploys,
-# this secret holds a DSN with the wrong password — set the real password
-# before switching any backend to postgres.
+# #6), built from the RDS endpoint + the master password secret above and
+# kept in Secrets Manager instead of a plain task-definition env var.
+# var.postgres_dsn, if set, overrides it (e.g. an external database). Only
+# USED when a *_backend variable below is set to postgres/pgvector; defaults
+# stay sqlite/faiss.
 resource "aws_secretsmanager_secret" "postgres_dsn" {
   name = "airw/postgres-dsn"
 }
@@ -215,7 +222,7 @@ resource "aws_secretsmanager_secret" "postgres_dsn" {
 resource "aws_secretsmanager_secret_version" "postgres_dsn" {
   secret_id = aws_secretsmanager_secret.postgres_dsn.id
   secret_string = (var.postgres_dsn != "" ? var.postgres_dsn :
-  "postgresql://${aws_db_instance.airw_postgres.username}:${urlencode(var.rds_master_password)}@${aws_db_instance.airw_postgres.endpoint}/${aws_db_instance.airw_postgres.db_name}?sslmode=require")
+  "postgresql://${aws_db_instance.airw_postgres.username}:${urlencode(data.aws_secretsmanager_secret_version.rds_master_password.secret_string)}@${aws_db_instance.airw_postgres.endpoint}/${aws_db_instance.airw_postgres.db_name}?sslmode=require")
 }
 
 locals {
@@ -615,13 +622,6 @@ variable "db_subnet_group_subnet_ids" {
   default     = []
 }
 
-variable "rds_master_password" {
-  description = "REQUIRED before apply if using the RDS resource — pass via TF_VAR or a secrets backend, never commit a real value"
-  type        = string
-  sensitive   = true
-  default     = ""
-}
-
 resource "aws_db_subnet_group" "airw" {
   name       = "airw-db-subnets"
   subnet_ids = var.db_subnet_group_subnet_ids
@@ -635,7 +635,7 @@ resource "aws_db_instance" "airw_postgres" {
   allocated_storage      = 20
   db_name                = "airw"
   username               = "airw"
-  password               = var.rds_master_password
+  password               = data.aws_secretsmanager_secret_version.rds_master_password.secret_string
   db_subnet_group_name   = aws_db_subnet_group.airw.name
   vpc_security_group_ids = [aws_security_group.db.id]
   publicly_accessible    = false
@@ -646,6 +646,12 @@ resource "aws_db_instance" "airw_postgres" {
   storage_encrypted         = true
   skip_final_snapshot       = false
   final_snapshot_identifier = "airw-postgres-final"
+
+  # Review item #11: the password is set once at creation; a later change in
+  # the secret (rotation) must not show up as plan drift.
+  lifecycle {
+    ignore_changes = [password]
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -761,7 +767,7 @@ output "alb_dns_name" {
 }
 
 output "rds_endpoint" {
-  description = "Use with rds_master_password to build POSTGRES_DSN"
+  description = "RDS host; POSTGRES_DSN is built from it (airw/postgres-dsn secret)"
   value       = aws_db_instance.airw_postgres.address
 }
 
