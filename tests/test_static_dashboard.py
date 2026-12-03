@@ -72,6 +72,9 @@ def test_browser_smoke_test_has_its_own_ci_job():
     runs = "\n".join(s.get("run", "") for s in job["steps"])
     assert "playwright install --with-deps chromium" in runs
     assert "pytest tests -m browser" in runs
+    # Self-review: a half-failed install must fail the job, not skip 3 tests.
+    browser_step = next(s for s in job["steps"] if "-m browser" in s.get("run", ""))
+    assert browser_step["env"]["SYNQ_REQUIRE_BROWSER"] == "1"
     # The default suite skips it (tests/conftest.py), so the test job doesn't need a browser.
     assert "-m browser" not in "\n".join(s.get("run", "") for s in wf["jobs"]["test"]["steps"])
     dev = (root / "requirements-dev.txt").read_text(encoding="utf-8")

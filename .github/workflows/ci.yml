@@ -66,6 +66,8 @@ jobs:
       - name: Browser smoke test
         run: pytest tests -m browser -q -rs
         env:
+          # Fail (not skip) if Playwright or Chromium is missing.
+          SYNQ_REQUIRE_BROWSER: "1"
           LLM_BACKEND: offline-baseline
           ANTHROPIC_API_KEY: ""
           GEMINI_API_KEY: ""

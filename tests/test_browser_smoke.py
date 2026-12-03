@@ -29,7 +29,15 @@ from tests.conftest import TEST_ADMIN_KEY
 
 pytestmark = pytest.mark.browser
 
-sync_api = pytest.importorskip("playwright.sync_api", reason="playwright is not installed")
+# CI sets SYNQ_REQUIRE_BROWSER=1: a missing Playwright or Chromium then
+# fails the job instead of quietly skipping every test (like pgserver).
+REQUIRED = os.environ.get("SYNQ_REQUIRE_BROWSER") == "1"
+try:
+    from playwright import sync_api
+except ImportError:
+    if REQUIRED:
+        raise
+    pytest.skip("playwright is not installed", allow_module_level=True)
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT_MS = 60_000
@@ -81,8 +89,11 @@ def browser():
         try:
             b = pw.chromium.launch()
         except Exception as e:  # noqa: BLE001 — report the real reason
-            pytest.skip(f"Chromium is not installed for Playwright ({type(e).__name__}); "
-                        "run `python -m playwright install chromium`")
+            message = (f"Chromium is not installed for Playwright ({type(e).__name__}); "
+                       "run `python -m playwright install chromium`")
+            if REQUIRED:
+                pytest.fail(message)
+            pytest.skip(message)
         yield b
         b.close()
 
