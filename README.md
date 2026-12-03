@@ -932,9 +932,15 @@ SYNQ_BENCHMARK_API_KEY=<a key allowed to start research> \
   50 questions from OpenAI's public SimpleQA test set (every 86th row of
   the 4,326, so not hand-picked), with the source URL, the file's SHA-256
   and the MIT licence ([`benchmarks/LICENSE-simpleqa.txt`](benchmarks/LICENSE-simpleqa.txt)).
-- **Metrics**: accuracy, citation rate (completed runs with at least one
-  cited evidence item), mean latency, cost (the runs' own `cost_usd`), and
-  the real-inference rate.
+- **Metrics**: accuracy (over all questions and over completed runs),
+  citation rate (completed runs whose report lists at least one source),
+  the pipeline's own per-claim citation accuracy (a heuristic), mean
+  latency, cost (the runs' own `cost_usd`), and the real-inference rate.
+- **Rate limit**: run creation is limited (`SYNQ_RATE_LIMIT`, 5 per 10
+  minutes by default). The script waits for each 429's `Retry-After`
+  instead of counting it as a wrong answer, so 50 questions take at least
+  ~90 minutes at the default limit; raise the limit on the server for a
+  benchmark run if you want it faster.
 - **Grader**: a lenient string match (the gold answer appears in the
   report text, References excluded). It is **not** SimpleQA's official LLM
   grader and can count a hedged answer as correct; the output says so.

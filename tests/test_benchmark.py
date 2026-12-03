@@ -99,3 +99,67 @@ def test_dataset_file_checksum_is_stable():
 
 
 EXPECTED_DATASET_SHA256 = "e20241b34def342c506473afd8586d9fc2d8d5cb59faa8982199bbc8d8358d0c"
+
+
+class _Resp:
+    def __init__(self, status_code, body=None, headers=None):
+        self.status_code, self._body, self.headers = status_code, body or {}, headers or {}
+
+    def json(self):
+        return self._body
+
+
+class _FakeClient:
+    """Scripted responses: posts and gets are popped in order."""
+
+    def __init__(self, posts, gets):
+        self.posts, self.gets = list(posts), list(gets)
+
+    def post(self, url, **kwargs):
+        return self.posts.pop(0)
+
+    def get(self, url, **kwargs):
+        return self.gets.pop(0)
+
+
+REPORT = "Answer: Michio Sugeno.\n\n## References\n\n- [web] IEEE awards page\n"
+DONE = _Resp(200, {"result": {"final_report_markdown": REPORT, "citation_accuracy": 0.5,
+                              "eval_scores": {"cost_usd": 0.0}}})
+Q = {"id": "q", "problem": "Who received the IEEE Frank Rosenblatt Award in 2010?", "answer": "Michio Sugeno"}
+
+
+def test_a_429_waits_for_retry_after_instead_of_counting_as_wrong():
+    waits = []
+    client = _FakeClient(
+        posts=[_Resp(429, headers={"Retry-After": "30"}), _Resp(202, {"run_id": "r1"})],
+        gets=[_Resp(200, {"status": "completed"}), DONE])
+    run = bench.run_question(client, Q, {}, timeout_s=5, sleep=waits.append)
+    assert waits[0] == 30.0
+    assert run["status"] == "completed" and run["correct"] is True and run["cited"] is True
+    assert run["citation_accuracy"] == 0.5
+
+
+def test_a_failing_status_poll_is_recorded_not_a_crash():
+    client = _FakeClient(posts=[_Resp(202, {"run_id": "r1"})],
+                         gets=[_Resp(503)] * bench.MAX_POLL_ERRORS)
+    run = bench.run_question(client, Q, {}, timeout_s=5, sleep=lambda s: None)
+    assert run["status"] == "poll_error_503" and run["correct"] is False
+
+
+def test_accuracy_is_reported_over_all_and_over_completed_runs():
+    runs = [{"status": "completed", "correct": True, "cited": True, "citation_accuracy": 1.0,
+             "latency_s": 1.0, "cost_usd": 0.0, "real_inference": False},
+            {"status": "rejected", "correct": False, "cited": False, "citation_accuracy": None,
+             "latency_s": 0.1, "cost_usd": 0.0, "real_inference": False}]
+    s = bench.summarise(runs)
+    assert s["accuracy"] == 0.5 and s["accuracy_of_completed"] == 1.0
+    assert s["citation_rate"] == 1.0 and s["mean_citation_accuracy"] == 1.0
+
+
+@pytest.mark.parametrize("report, expected", [
+    (REPORT, True),
+    ("Answer.\n\n## References\n\n", False),
+    ("Answer with evidence but no references section", False),
+])
+def test_citation_rate_counts_reports_that_list_a_source(report, expected):
+    assert bench.lists_a_source(report) is expected

@@ -15,9 +15,15 @@ Metrics (all computed from what the API returns, nothing estimated):
                  This is a LENIENT STRING-MATCH grader, not SimpleQA's
                  official LLM grader: it can count a hedged report that
                  mentions the answer as correct. Labelled as such.
-  citation_rate  share of completed runs whose result has at least one
-                 cited evidence item.
-  mean_latency_s wall time from POST /research to a terminal status.
+                 Reported over all questions (a failed or rejected run
+                 counts as wrong) and over completed runs only.
+  citation_rate  share of completed runs whose report lists at least one
+                 source in its References section (reports cite there;
+                 there are no inline citation markers).
+  citation_accuracy  mean of the pipeline's own per-claim citation score
+                 (app/core/evaluation.py, keyword overlap: a heuristic).
+  mean_latency_s wall time from the accepted POST /research to a terminal
+                 status (waits for a 429 Retry-After are not counted).
   cost_usd       sum and mean of the run's own cumulative LLM cost
                  (eval_scores.cost_usd).
   real_inference share of runs where a real model answered
@@ -74,31 +80,71 @@ def is_correct(gold: str, report_markdown: str) -> bool:
     return bool(answer) and f" {answer} " in f" {normalise(report_body(report_markdown))} "
 
 
+def lists_a_source(report_markdown: str) -> bool:
+    """The report's References section names at least one source. Reports
+    cite sources there (there are no inline citation markers)."""
+    parts = re.split(r"^## References\s*$", report_markdown or "", maxsplit=1, flags=re.M)
+    return len(parts) == 2 and bool(re.search(r"^- \S", parts[1], re.M))
+
+
+MAX_RATE_LIMIT_WAITS = 30   # per question; each waits for the server's Retry-After
+MAX_POLL_ERRORS = 5         # consecutive non-200 polls before giving up on a run
+
+
+def _retry_after(resp: Any) -> float:
+    try:
+        return max(1.0, min(float(resp.headers.get("Retry-After", "10")), 600.0))
+    except ValueError:
+        return 10.0
+
+
 def run_question(client: HttpClient, question: dict, headers: dict, timeout_s: float,
-                 poll_s: float = 0.5) -> dict:
-    started = time.perf_counter()
+                 poll_s: float = 0.5, sleep=time.sleep) -> dict:
     record: dict[str, Any] = {"id": question["id"], "problem": question["problem"], "answer": question["answer"]}
-    resp = client.post("/research", json={"query": question["problem"]}, headers=headers)
+    # A 429 is the server's run-creation rate limit (SYNQ_RATE_LIMIT, 5 per
+    # 10 min by default), not a wrong answer: wait as told and try again, and
+    # don't count the wait as latency.
+    for _ in range(MAX_RATE_LIMIT_WAITS + 1):
+        started = time.perf_counter()
+        resp = client.post("/research", json={"query": question["problem"]}, headers=headers)
+        if resp.status_code != 429:
+            break
+        print(f"  rate limited; waiting {_retry_after(resp):.0f}s (Retry-After)", file=sys.stderr)
+        sleep(_retry_after(resp))
     if resp.status_code != 202:
         return {**record, "status": "rejected", "http_status": resp.status_code, "correct": False,
                 "cited": False, "latency_s": round(time.perf_counter() - started, 3), "cost_usd": 0.0,
-                "real_inference": False}
+                "citation_accuracy": None, "real_inference": False}
     run_id = resp.json()["run_id"]
-    status = "timeout"
+    status, poll_errors = "timeout", 0
     while time.perf_counter() - started < timeout_s:
-        status = client.get(f"/research/{run_id}/status", headers=headers).json()["status"]
-        if status in TERMINAL:
-            break
-        time.sleep(poll_s)
+        poll = client.get(f"/research/{run_id}/status", headers=headers)
+        if poll.status_code == 200:
+            poll_errors = 0
+            status = poll.json().get("status", status)
+            if status in TERMINAL:
+                break
+        else:
+            poll_errors += 1
+            if poll_errors >= MAX_POLL_ERRORS:
+                status = f"poll_error_{poll.status_code}"
+                break
+        sleep(poll_s)
     latency = time.perf_counter() - started
     result = {}
     if status == "completed":
-        result = client.get(f"/research/{run_id}", headers=headers).json().get("result") or {}
+        got = client.get(f"/research/{run_id}", headers=headers)
+        if got.status_code == 200:
+            result = got.json().get("result") or {}
+        else:
+            status = f"result_error_{got.status_code}"
     report = result.get("final_report_markdown") or ""
     eval_scores = result.get("eval_scores") or {}
+    citation_accuracy = result.get("citation_accuracy")
     return {**record, "run_id": run_id, "status": status,
             "correct": status == "completed" and is_correct(question["answer"], report),
-            "cited": bool(result.get("evidence")),
+            "cited": status == "completed" and lists_a_source(report),
+            "citation_accuracy": None if citation_accuracy is None else float(citation_accuracy),
             "latency_s": round(latency, 3),
             "cost_usd": float(eval_scores.get("cost_usd") or 0.0),
             "real_inference": bool(result.get("llm_inference_succeeded")),
@@ -109,11 +155,16 @@ def summarise(runs: list[dict]) -> dict:
     n = len(runs)
     completed = [r for r in runs if r["status"] == "completed"]
     costs = [r["cost_usd"] for r in runs]
+    cit_acc = [r["citation_accuracy"] for r in completed if r.get("citation_accuracy") is not None]
     return {
         "questions": n,
         "completed": len(completed),
+        # Over ALL questions: a run that failed or was rejected counts as wrong.
         "accuracy": round(sum(r["correct"] for r in runs) / n, 4) if n else None,
+        "accuracy_of_completed": (round(sum(r["correct"] for r in completed) / len(completed), 4)
+                                  if completed else None),
         "citation_rate": round(sum(r["cited"] for r in completed) / len(completed), 4) if completed else None,
+        "mean_citation_accuracy": round(statistics.mean(cit_acc), 4) if cit_acc else None,
         "mean_latency_s": round(statistics.mean(r["latency_s"] for r in runs), 3) if n else None,
         "total_cost_usd": round(sum(costs), 6),
         "mean_cost_usd": round(statistics.mean(costs), 6) if n else None,
@@ -139,8 +190,10 @@ def to_markdown(report: dict) -> str:
         "| Metric | Value |",
         "| --- | --- |",
         f"| Questions | {s['questions']} ({s['completed']} completed) |",
-        f"| Accuracy (lenient string match) | {pct(s['accuracy'])} |",
-        f"| Citation rate | {pct(s['citation_rate'])} |",
+        f"| Accuracy (lenient string match), all questions | {pct(s['accuracy'])} |",
+        f"| Accuracy, completed runs only | {pct(s['accuracy_of_completed'])} |",
+        f"| Citation rate (report lists a source) | {pct(s['citation_rate'])} |",
+        f"| Mean citation accuracy (pipeline heuristic) | {pct(s['mean_citation_accuracy'])} |",
         f"| Mean latency | {s['mean_latency_s']} s |",
         f"| Cost | ${s['total_cost_usd']:.4f} total, ${(s['mean_cost_usd'] or 0):.4f} per question |",
         f"| Models | {', '.join(s['models']) or 'n/a'} |",
