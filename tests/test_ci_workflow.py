@@ -199,13 +199,18 @@ def test_plan_stops_on_missing_settings_before_touching_aws(wf):
     assert "exit 1" in guard["run"]
     required_block = guard["run"][guard["run"].index("for name in"):guard["run"].index("; do")]
     always_required = set(re.findall(r"TF_VAR_(\w+)", required_block))
-    may_be_blank = {"gemini_api_key", "postgres_dsn", "domain_name", "route53_zone_id"}
+    # Phase 3 (B) adds the optional search provider settings, all blank by default.
+    may_be_blank = {"gemini_api_key", "postgres_dsn", "domain_name", "route53_zone_id",
+                    "search_providers", "searxng_url", "github_token", "semantic_scholar_api_key",
+                    "ncbi_api_key", "tavily_api_key", "brave_search_api_key"}
     variables = _tf_variables()
     assert all(variables[name]["default"] == '""' for name in may_be_blank)
     assert always_required == set(variables) - may_be_blank
     # A blank key/zone is only allowed while the feature that needs it is off.
     rest = guard["run"][guard["run"].index("; do"):]
     assert {"llm_backend", "gemini_api_key", "domain_name", "route53_zone_id"} <= set(re.findall(r"TF_VAR_(\w+)", rest))
+    assert {"search_providers", "tavily_api_key", "brave_search_api_key", "searxng_url"} <= set(
+        re.findall(r"TF_VAR_(\w+)", rest))
 
 
 def test_ci_comment_and_readme_list_every_ci_setting(wf, raw):

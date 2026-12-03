@@ -120,7 +120,10 @@ def test_metrics_endpoint(client):
     metrics = client.get(f"/research/{run_id}/metrics")
     assert metrics.status_code == 200
     body = metrics.json()
-    assert body["eval_scores"]["faithfulness"] is not None
+    # Phase 3 (N23): this off-topic query yields no claims, so faithfulness
+    # is None ("n/a") rather than the old perfect 1.0. The on-topic case,
+    # where it must be a real number, is test_metrics_faithfulness_is_a_number_with_claims.
+    assert body["eval_scores"]["faithfulness"] is None
     assert "run_agents" in body["node_timings_ms"]
     assert body["tool_call_count"] > 0
     assert body["reasoning_strategy"] in ("direct", "tree_of_thoughts+debate")
@@ -282,7 +285,9 @@ def test_dashboard_serves_control_center_page(client):
     resp = client.get("/dashboard")
     assert resp.status_code == 200
     assert "SYNQ" in resp.text
-    assert "/runs" in resp.text  # fetches real data, doesn't hardcode any
+    # Phase 4 (#20): the page's code is now /static/app.js, linked from it.
+    assert "/static/app.js" in resp.text
+    assert "/runs" in client.get("/static/app.js").text  # fetches real data, doesn't hardcode any
 
 
 def test_root_redirects_to_dashboard(client):

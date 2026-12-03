@@ -64,6 +64,7 @@ class Evidence(BaseModel):
     evidence_id: str = ""  # stable per-run id (assigned once in fusion.fuse), e.g. "EV003" —
                             # lets context selection/citation tracking reference a specific
                             # item reliably instead of only free-text claim matching.
+    document_id: str = ""  # Phase 3 (C): the uploaded document a user_document item came from
 
 
 class AgentResult(BaseModel):
@@ -212,6 +213,8 @@ class PipelineState(BaseModel):
     started_at: str = Field(default_factory=_now)
     query: str = ""
     user_id: str = "anonymous"
+    # Phase 3 (F): the agents a user approved in plan mode (None = automatic).
+    allowed_agents: list[str] | None = None
 
     intent: Intent | None = None
     plan: ResearchPlan | None = None
@@ -254,6 +257,7 @@ class JobStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    AWAITING_APPROVAL = "awaiting_approval"  # Phase 3 (F): plan mode, waiting for POST /approve
 
 
 class ResearchJob(BaseModel):

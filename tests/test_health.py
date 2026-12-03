@@ -37,6 +37,8 @@ def test_health_reports_configured_backend_without_clients(no_clients, monkeypat
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     body = TestClient(app).get("/health").json()
+    # Phase 3 (B) added the search provider list; tested in test_search_providers.py.
+    assert body.pop("search_providers")["enabled"] == []
     assert body == {"status": "ok", **expected}
 
 

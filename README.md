@@ -25,7 +25,7 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [538 tests passing](#verified-locally), 0 skipped (Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [784 tests passing](#verified-locally), 0 failed (3 browser tests run in their own job; Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · [your own documents, live progress, Markdown/Word/PDF export, plan approval and an MCP server](#your-documents-live-progress-export-plan-mode-and-mcp-phase-3) · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
 
 ## Quickstart (Docker Compose, verified)
 
@@ -78,8 +78,10 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests -q -rs` — **538 passed, 0 skipped** on Python
-3.12 (CI's version; on Python 3.13 the embedded-Postgres tests skip
+Run tests: `pytest tests -q -rs` — **784 passed, 3 skipped** on Python
+3.12 (the 3 skips are the browser smoke test, which runs only with
+`pytest -m browser`: 3 passed in headless Chromium; it is CI's separate
+`browser-smoke` job) (CI's version; on Python 3.13 the embedded-Postgres tests skip
 because `pgserver` has no wheel there — see ["Dev environment
 notes"](#dev-environment-notes)). The suite is hermetic:
 `tests/conftest.py` clears provider credentials, pins the stub LLM and
@@ -276,6 +278,52 @@ and Claude-direct↔Bedrock↔Gemini for reasoning — see the status table
 below for exactly which paths are execution-verified versus written-
 and-unit-tested-only.
 
+## Project status
+
+Every item from the project review (#1–#30), as of Phase 4 Part A.
+**done** means the code and its tests are in this repository and pass.
+**needs-human** means the code is done but the last step is one only the
+owner can take (an AWS apply, a secret, a token, a push), so it is not
+verified yet. **partial** means part of the item is still open. Nothing
+here says what is currently running on AWS: that is whatever was last
+applied, which this repository can't check.
+
+| # | Item | Status | Evidence / what is left |
+| --- | --- | --- | --- |
+| 1 | API-key auth on write routes, admin-only delete | done | `tests/test_api_auth.py` |
+| 2 | Rate limit and concurrent-job cap | done | `tests/test_api_auth.py` (429 tests) |
+| 3 | Leaked GitHub token | needs-human | Revoke and reissue the token |
+| 4 | CI triggers on `master` | needs-human | `tests/test_ci_workflow.py`; a green run on `master` after a push |
+| 5 | Real inference in production | needs-human | Gemini/Anthropic path in `infra/main.tf`, `tests/test_infra.py`, `tests/test_health.py`; real-inference rate > 0 in production not yet seen |
+| 6 | Run history in RDS Postgres | needs-human | `tests/test_pg_stores.py` (real Postgres); surviving a redeploy not yet seen |
+| 7 | Relevance scoring before fusion | done | `tests/test_relevance*.py`, `tests/test_phase3_anchor.py`; matches words, not meaning (no embedding model) |
+| 8 | Claim-to-evidence verification | done | `tests/test_honest_verification.py`; LLM entailment only with a real model, otherwise labelled heuristic |
+| 9 | Fallback recommendation labelled | done | `tests/test_honest_verification.py` |
+| 10 | Remote Terraform state (S3 + DynamoDB) | needs-human | `infra/bootstrap/`, `infra/backend.tf`, `tests/test_infra_backend.py`; bootstrap apply + `terraform init -migrate-state` |
+| 11 | Drift-free full plan | needs-human | Password via Secrets Manager data source, `ignore_changes`, `tests/test_infra_drift.py`; create `airw/rds-master-password`, then a clean full `terraform plan` |
+| 12 | Reviewed, digest-pinned deploys | needs-human | `tests/test_ci_workflow.py`; GitHub environments and secrets |
+| 13 | HTTPS | needs-human | `tests/test_infra.py` (listeners); a domain + apply |
+| 14 | Deleting a run removes its memories | done | `tests/test_stale_and_cascade.py`, `tests/test_pg_stores.py` |
+| 15 | Reads and deletes scoped to the caller | done | `tests/test_api_auth.py` |
+| 16 | `.env.example` Bedrock ID | done | `tests/test_env_example.py` |
+| 17 | README counts and features | done | Refreshed every phase; `tests/test_ci_workflow.py` and `tests/test_readme_status.py` check the README's settings table and this list |
+| 18 | Search providers, GitHub token | needs-human | `tests/test_search_providers*.py` (mocked HTTP); real provider keys not tried |
+| 19 | CloudWatch alarms + SNS email | needs-human | `tests/test_infra_alarms.py`; apply, confirm the subscription email, see an alert arrive |
+| 20 | Dashboard as static files + browser test | done | `app/static/`, `tests/test_static_dashboard.py`, `tests/test_browser_smoke.py` (Chromium) |
+| 21 | `python_execute` sandbox escape | done | Tool unregistered; `tests/test_sandbox_escape.py` |
+| 22 | Retries replace results; evidence deduplicated | done | `tests/test_retry_dedup.py` |
+| 23 | Math agent's fixed numbers | done | `tests/test_no_fake_signal.py` |
+| 24 | GraphRAG meta-text | done | `tests/test_no_fake_signal.py` |
+| 25 | Reflection reports failed verification | done | `tests/test_no_fake_signal.py` |
+| 26 | `claude-sonnet-5` pricing | done | `tests/test_phase3.py::test_cost_computed_for_real_usage` |
+| 27 | Bounded `limit` | done | `tests/test_api_auth.py::test_limit_out_of_range_is_422` |
+| 28 | Stale jobs recovered at startup | done | `tests/test_stale_and_cascade.py` |
+| 29 | RDS encryption; plaintext secrets on disk | needs-human | `storage_encrypted = true` (`tests/test_infra.py`); applying it replaces the instance; delete the old `infra/*.tfplan` files and, after migration, the local state |
+| 30 | Postgres tests run | done | 0 skipped locally on Python 3.12; CI fails if `pgserver` is missing (`tests/test_ci_workflow.py`) |
+
+Benchmark: the script and question set exist ([Benchmark](#benchmark));
+no real numbers yet.
+
 ## Honest status: real vs. scaffold
 
 | Layer | Status |
@@ -288,7 +336,7 @@ and-unit-tested-only.
 | FastAPI service — `/research` (async, 202+background), `/research/{run_id}` (+`/status`,`/report`,`/evidence`,`/metrics`,`/trace`), `/health`, `/runs`, `/stats`, `/dashboard` | ✅ Real, tested, all target-spec endpoints present |
 | GitHub Agent | ✅ Real live call to `api.github.com` — can be rate-limited unauthenticated (see below) |
 | Hybrid search, reranker, multi-hop, GraphRAG | ✅ Real, tested, wired into the live retrieval path — reranker is lexical, **not neural** (no HF cross-encoder weights fetched; disclosed, not hidden) |
-| Parent-child retrieval + extractive context compression (`app/core/parent_child.py`) | ⚠️ Real, unit-tested (sentence-level chunking, parent-text lookup, query-relevance scoring all correct) — found during a portfolio audit to be **implemented but never called from the live pipeline**, a documentation mismatch this table previously didn't disclose. Tests added; not yet wired into `HybridRetriever`/`ResearchAgent` |
+| Parent-child retrieval + extractive context compression (`app/core/parent_child.py`) | ⚠️ Real, unit-tested (sentence-level chunking, parent-text lookup, query-relevance scoring all correct) — found during a portfolio audit to be **implemented but never called from the live pipeline**, a documentation mismatch this table previously didn't disclose. Tests added. Phase 3: now live for **uploaded documents** (the Document Agent searches them through it); the built-in corpus path (`HybridRetriever`/`ResearchAgent`) still doesn't use it |
 | Four-tier memory (working/episodic/semantic/long-term-profile) | ✅ Real, tested — semantic tier merges across runs by concept (support-weighted confidence), retrieved selectively during planning |
 | Evaluation layer — 8 metrics: faithfulness, hallucination_rate, citation_accuracy, retrieval_quality, planning_efficiency, tool_usage_quality, cost_usd, latency_ms | ✅ Real, tested — computed from each run's own claims/evidence/plan/tool-calls/token-usage, never synthetic |
 | Cumulative LLM usage accounting (`llm_calls`, cost/tokens across every call in a run) | ✅ Real, tested — previously only the *last* LLM call's usage was tracked; fixed and regression-tested |
@@ -390,6 +438,14 @@ digest — `git log`, `docker images`, `aws ecr describe-images`, and
 - **RDS**: PostgreSQL 16.15, `available`.
 - **ALB**: target group healthy, `/health` returns `200`.
 - **CloudWatch**: `/ecs/airw-api` log group receiving real container logs.
+- **Alarms (review item #19, written in Terraform, not yet applied)**: ALB
+  5xx above 5% of requests, any unhealthy target, fewer ECS tasks running
+  than desired (needs Container Insights, now enabled on the cluster),
+  RDS CPU above 80%, RDS free storage below 2 GiB, and an AWS Budget at
+  `monthly_budget_usd` (default 25 USD; 80% actual / 100% forecast). All
+  notify the `airw-alerts` SNS topic, which emails `alert_email`. AWS
+  sends a confirmation email after the apply; nothing arrives until you
+  click it. That the emails really arrive is not verified yet.
 - **IAM**: task role scoped to `bedrock:InvokeModel`/
   `InvokeModelWithResponseStream` on both the `foundation-model` and
   `inference-profile` resource types (see the Bedrock section below for
@@ -440,7 +496,6 @@ and names what's missing. Set these to match what production runs today:
 | `TF_VAR_anthropic_api_key` | secret | Anthropic key |
 | `TF_VAR_synq_api_keys` | secret | Named user keys (`name:key,...`) |
 | `TF_VAR_synq_admin_api_key` | secret | Admin key |
-| `TF_VAR_rds_master_password` | secret | The real RDS password |
 | `TF_VAR_gemini_api_key` | secret, optional | Required when `llm_backend` is `gemini` |
 | `TF_VAR_postgres_dsn` | secret, optional | Overrides the generated `postgres_dsn` |
 | `TF_VAR_llm_backend` | variable | `anthropic`, `gemini` or `bedrock` |
@@ -452,11 +507,45 @@ and names what's missing. Set these to match what production runs today:
 | `TF_VAR_trace_store_backend` | variable | `sqlite` or `postgres` |
 | `TF_VAR_min_capacity` | variable | Minimum ECS tasks (Terraform default 1) |
 | `TF_VAR_max_capacity` | variable | Maximum ECS tasks (Terraform default 4) |
+| `TF_VAR_alert_email` | secret | `alert_email`: receives alarm and budget emails (confirm the SNS subscription email after the first apply); sensitive, so it stays out of plan logs |
+| `TF_VAR_monthly_budget_usd` | variable | `monthly_budget_usd`: monthly cost budget in USD (Terraform default 25) |
 | `TF_VAR_domain_name` | variable, optional | HTTPS domain. **If production uses one, leaving `domain_name` blank removes HTTPS** |
 | `TF_VAR_route53_zone_id` | variable, optional | Required when `domain_name` is set |
+| `TF_VAR_search_providers` | variable, optional | `search_providers`, e.g. `pubmed,semantic_scholar`; blank = none |
+| `TF_VAR_searxng_url` | variable, optional | `searxng_url`; required when `searxng` is listed |
+| `TF_VAR_github_token` | secret, optional | `github_token` for authenticated GitHub search |
+| `TF_VAR_semantic_scholar_api_key` | secret, optional | `semantic_scholar_api_key` (higher rate limit) |
+| `TF_VAR_ncbi_api_key` | secret, optional | `ncbi_api_key` for PubMed (higher rate limit) |
+| `TF_VAR_tavily_api_key` | secret, optional | `tavily_api_key`; required when `tavily` is listed |
+| `TF_VAR_brave_search_api_key` | secret, optional | `brave_search_api_key`; required when `brave` is listed |
 
 A blank optional setting can't be told apart from a forgotten one, so
 check the plan for those before you approve it.
+
+The RDS master password is **not** a setting (review item #11). Terraform
+reads it from the Secrets Manager secret `airw/rds-master-password`
+through a data source, so every plan is a full, drift-free plan. Create
+that secret once, holding the password the instance already uses, before
+the first plan:
+
+```bash
+aws secretsmanager create-secret --region ap-south-1 \
+  --name airw/rds-master-password --secret-string file://rds-password.txt
+```
+
+(Write the password to that file yourself and delete it afterwards; never
+put it on the command line.) The instance has
+`lifecycle { ignore_changes = [password] }`, so rotating the password
+later does not show up as plan drift; update the secret and
+`airw/postgres-dsn` together when you rotate.
+
+Because Terraform no longer sets the password on the existing instance,
+a wrong value in `airw/rds-master-password` does **not** show up in the
+plan: it only lands in the generated `airw/postgres-dsn`. Earlier scoped
+deploys used a placeholder password, so before switching any store to
+Postgres, check that the secret really opens the database (for example
+with `psql` from inside the VPC, typing the password at the prompt), or
+reset the master password in RDS to the secret's value.
 
 - Put the variables on a GitHub environment named `production-plan`, with
   **no** required reviewers. Environment variables only reach jobs that
@@ -467,7 +556,34 @@ check the plan for those before you approve it.
   `repo:<owner>/<repo>:environment:<name>`. The AWS role's trust policy
   must allow both environments, plus the branch subject that
   `build-push` uses.
-- The jobs refuse to run until `infra/backend.tf` exists (remote state).
+- The jobs refuse to run until `infra/backend.tf` exists (remote state,
+  below). The OIDC role also needs read/write on the state bucket and the
+  lock table.
+
+### Remote Terraform state
+
+State lives in S3 with DynamoDB locking (review item #10).
+[`infra/bootstrap/`](infra/bootstrap/main.tf) is a separate small stack
+that creates the bucket (`synq-tfstate-aps1-33e44193`: versioned, AES256,
+public access blocked, TLS-only policy, `prevent_destroy`) and the lock
+table (`synq-terraform-locks`: on-demand, point-in-time recovery).
+[`infra/backend.tf`](infra/backend.tf) points the main stack at them
+(key `synq/terraform.tfstate`). One-time migration from the old local
+state:
+
+```bash
+cd infra/bootstrap
+terraform init
+terraform apply            # creates only the bucket and the lock table
+cd ..
+terraform init -migrate-state   # copies infra/terraform.tfstate into S3
+terraform plan             # should show the same changes as before
+```
+
+After the migration, delete the local `infra/terraform.tfstate*` copies
+yourself (they hold every attribute in plain text). The bootstrap stack
+keeps its own tiny local state (`infra/bootstrap/terraform.tfstate`,
+git-ignored, no secrets).
 
 ### Bedrock: correctly wired, blocked by account-level access
 
@@ -515,6 +631,157 @@ as real Claude output. This project treats "the pipeline degrades
 honestly when a dependency is unavailable" as itself a real feature,
 not a consolation prize — see ["Why some things are stubs, not
 fakes"](#why-some-things-are-stubs-not-fakes).
+
+## Search providers
+
+The web agent can search through pluggable providers
+([`app/tools/search_providers.py`](app/tools/search_providers.py)) in
+addition to Claude's server-side web search. List the ones you want in
+`SEARCH_PROVIDERS`; each result becomes evidence whose `source` is the
+provider's name, and it goes through the relevance filter like any other.
+
+| Variable | Needed for | Notes |
+| --- | --- | --- |
+| `SEARCH_PROVIDERS` | all | Comma-separated: `searxng`, `semantic_scholar`, `pubmed`, `tavily`, `brave`. Empty (default) = none |
+| `SEARXNG_URL` | `searxng` | Base URL of a SearXNG instance with JSON output enabled |
+| `SEMANTIC_SCHOLAR_API_KEY` | optional | Works without a key, at a lower rate limit |
+| `NCBI_API_KEY` | optional | PubMed E-utilities key; works without one |
+| `TAVILY_API_KEY` | `tavily` | Paid key |
+| `BRAVE_SEARCH_API_KEY` | `brave` | Paid key |
+| `GITHUB_TOKEN` | optional | GitHub repository search is authenticated when set (higher rate limit) |
+
+A listed provider with a missing key or URL is skipped with a logged
+notice, never an error. `/health` shows which are enabled and which were
+skipped, without calling any of them. Every call has a 10 s timeout and
+one retry on a 5xx or timeout; a 4xx isn't retried. ⚠️ The adapters are
+unit-tested against mocked responses only: no real provider key was used
+in this environment.
+
+## Your documents, live progress, export, plan mode and MCP (Phase 3)
+
+All of these need an API key (`X-API-Key`), and every one is scoped to the
+caller: you see and act on your own runs and documents only; the admin key
+sees all of them.
+
+### Your documents (private knowledge base)
+
+`POST /documents` (multipart field `file`) uploads a `.txt`, `.md`, `.pdf`
+or `.docx`; `GET /documents` lists yours; `DELETE /documents/{doc_id}`
+removes one (owner or admin). The type comes from the file's bytes, not its
+name (anything else is a 415). Limits: 10 MB per file (413), 300 PDF pages,
+2 million characters of text (longer text is truncated and flagged);
+encrypted PDFs and files with no text are rejected (422). Each user may keep
+at most 50 documents and 5 million characters of text (413 beyond that). The text is split
+into chunks and indexed with the parent-child chunker
+([`app/core/parent_child.py`](app/core/parent_child.py)) in its own vector
+store namespace (`data/user_documents.pkl`, or the `user_documents` table
+with pgvector), so it never mixes with the built-in corpus. When you have
+documents, the planner adds the Document Agent, and its evidence has the
+source `user_document` with the file name and chunk. The original file is
+never stored. The dashboard has a **Documents** tab. ⚠️ With the default
+FAISS backend, uploads live in each server task's local
+`data/user_documents.pkl`: on ECS they are not shared between tasks and are
+lost on redeploy. **Production should use pgvector**
+(`VECTOR_STORE_BACKEND=pgvector`, Terraform variable
+`vector_store_backend`). On pgvector (Phase 4): one connection per
+process, indexed `user_id`/`doc_id` filters, a document's chunks are
+inserted in one transaction (all or nothing), and the quota check and
+insert hold a per-user advisory lock, so two ECS tasks can't both pass
+the quota. Tested against embedded Postgres 16 + pgvector
+(`tests/test_documents_pgvector.py`), not against RDS.
+
+### Live progress (Server-Sent Events)
+
+`GET /research/{id}/events` is a `text/event-stream` with one event per
+stage start and finish (`stage_started`, `stage_finished` with
+`duration_ms`) and per agent (`agent_finished` with its evidence count), a
+`heartbeat` every 15 s when nothing happens, and a final `done` or `failed`
+event, after which the stream closes. A plan waiting for approval sends
+`awaiting_approval` and closes, and a stream still open after an hour sends
+`timeout` and closes (reconnect, or poll `/status`). Events are stored in the job store
+(`job_events`), so a reconnecting client can send `Last-Event-ID` to resume.
+
+```bash
+curl -N -H "X-API-Key: $KEY" http://localhost:8000/research/$RUN_ID/events
+```
+
+The dashboard reads the stream with `fetch()` (the browser's `EventSource`
+can't send the `X-API-Key` header) and falls back to polling every 1.2 s if
+the stream can't be opened.
+
+### Report export
+
+`GET /research/{id}/export?format=md|docx|pdf` downloads a finished
+report (409 until it finishes) as `synq-report-<run id>.<ext>`. Markdown is
+the stored report; Word and PDF keep its headings, tables and lists and add
+an Evidence table with citation ids. The PDF uses the bundled DejaVu Sans
+([`app/assets/fonts`](app/assets/fonts), licence included). Characters it
+has no glyph for (Chinese, Japanese, Devanagari, emoji, ...) are replaced
+with `?`, and a note at the top of the PDF says how many; the Markdown and
+Word exports keep them. The report card in the dashboard has Markdown /
+Word / PDF buttons.
+
+### Plan mode: review the plan before anything runs
+
+Send `"mode": "plan"` to `POST /research` (the default stays `"auto"`). The
+run stops after planning with status `awaiting_approval`; its `result.plan_review`
+holds the plan, the proposed agents and up to three clarifying questions.
+The questions come from the LLM when a real one is configured; otherwise a
+heuristic asks only when the question is vague (fewer than four content
+words, or "best"/"latest" with no time frame or scope). Then:
+
+```bash
+curl -X POST -H "X-API-Key: $KEY" -H "content-type: application/json" \
+  -d '{"answers": {"q1": "the last 12 months"}, "agents": ["research_agent", "arxiv_agent"]}' \
+  http://localhost:8000/research/$RUN_ID/approve
+```
+
+Answers are added to the question as context; `agents` must be a
+non-empty subset of the proposed ones (default: all). A waiting plan
+doesn't count toward `MAX_CONCURRENT_JOBS` until it is approved (creating
+it does count toward the per-client rate limit). Plans not approved
+within 24 hours expire: the approve call refuses them, and the startup
+stale-job recovery marks them failed. In the dashboard, tick **Review plan
+first** before starting; the run page then shows the plan, the questions
+and an agent checklist.
+
+### MCP server (Claude Desktop, Claude Code, any MCP client)
+
+[`app/mcp_server.py`](app/mcp_server.py) is an MCP server over stdio with
+three tools: `research(query, wait_seconds=120)` (starts a run, waits up to
+`wait_seconds`, max 900, and returns the cited report, or the run id and
+status on timeout), `get_report(run_id)` and `list_runs(limit=10)`. It is a
+client of the HTTP API (it never imports the pipeline), so a SYNQ server
+must be running and the usual auth, ownership and limits apply. It reads
+two variables, set in the MCP client's config, not on the server:
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `SYNQ_API_URL` | `http://localhost:8000` | Where the SYNQ API is |
+| `SYNQ_API_KEY` | (none) | One of the keys in `SYNQ_API_KEYS`; runs are created as that user |
+
+Claude Desktop (`claude_desktop_config.json`), with the repo's Python
+environment:
+
+```json
+{
+  "mcpServers": {
+    "synq": {
+      "command": "C:\\path\\to\\airw\\.venv312\\Scripts\\python.exe",
+      "args": ["-m", "app.mcp_server"],
+      "env": {
+        "PYTHONPATH": "C:\\path\\to\\airw",
+        "SYNQ_API_URL": "http://localhost:8000",
+        "SYNQ_API_KEY": "your-synq-user-key"
+      }
+    }
+  }
+}
+```
+
+On macOS/Linux use `.venv/bin/python`. ⚠️ The tools are tested against a
+mocked HTTP API only; no MCP client (Claude Desktop) was connected to it in
+this environment.
 
 ## Security
 
@@ -646,7 +913,8 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests -q -rs` (Python 3.12) — **538 passed, 0 skipped**, with
+- `pytest tests -q -rs` (Python 3.12) — **784 passed, 3 skipped** (the
+  browser test, run separately: `pytest -m browser`, 3 passed), with
   no network access and no provider keys.
 - `ruff check app tests` — clean.
 - `terraform fmt` / `init` / `validate` / `plan` / `apply` — all run
@@ -659,6 +927,40 @@ Run for real in this environment, not assumed from code review:
   `reasoning_model_used = "template:deterministic"` (no LLM key set in
   that check, correctly labeled, not disguised as real inference).
 
+## Benchmark
+
+[`scripts/benchmark.py`](scripts/benchmark.py) runs a fixed question set
+through the HTTP API, the way a user would (`POST /research`, poll
+`/status`, read the result), and writes `reports/benchmark-<date>.json`
+and `.md`:
+
+```bash
+SYNQ_BENCHMARK_API_KEY=<a key allowed to start research> \
+  python scripts/benchmark.py --base-url http://127.0.0.1:8000
+```
+
+- **Questions**: [`benchmarks/simpleqa_50.json`](benchmarks/simpleqa_50.json),
+  50 questions from OpenAI's public SimpleQA test set (every 86th row of
+  the 4,326, so not hand-picked), with the source URL, the file's SHA-256
+  and the MIT licence ([`benchmarks/LICENSE-simpleqa.txt`](benchmarks/LICENSE-simpleqa.txt)).
+- **Metrics**: accuracy (over all questions and over completed runs),
+  citation rate (completed runs whose report lists at least one source),
+  the pipeline's own per-claim citation accuracy (a heuristic), mean
+  latency, cost (the runs' own `cost_usd`), and the real-inference rate.
+- **Rate limit**: run creation is limited (`SYNQ_RATE_LIMIT`, 5 per 10
+  minutes by default). The script waits for each 429's `Retry-After`
+  instead of counting it as a wrong answer, so 50 questions take at least
+  ~90 minutes at the default limit; raise the limit on the server for a
+  benchmark run if you want it faster.
+- **Grader**: a lenient string match (the gold answer appears in the
+  report text, References excluded). It is **not** SimpleQA's official LLM
+  grader and can count a hedged answer as correct; the output says so.
+
+**No benchmark numbers are published yet.** The script has only been run
+against the hermetic stub model in tests (`tests/test_benchmark.py`), and
+stub numbers say nothing about answer quality. A real run against a real
+model is a separate, approved step.
+
 ## What's still not done
 
 Tracked honestly rather than left implicit:
@@ -670,10 +972,19 @@ Tracked honestly rather than left implicit:
   AWS Support case to resolve. Not a code, IAM, or Terraform gap.
 - **WebSearchAgent**: not execution-verified with a live Anthropic API
   key — unit-tested against a mocked client only.
-- **GitHub search**: real live calls work, but unauthenticated
+- **GitHub search**: real live calls work. Without `GITHUB_TOKEN`,
   `api.github.com` access is rate-limited; the agent degrades
   gracefully (returns no evidence, doesn't fail the run) but results
-  can be inconsistent run to run for that reason.
+  can be inconsistent run to run for that reason. With the token set,
+  requests are authenticated (Phase 3), but no real token was used to
+  verify that in this environment.
+- **Search providers, MCP server, dashboard (Phase 3)**: the provider
+  adapters and the MCP tools are tested against mocked HTTP only (no
+  real provider key, no MCP client connected). The dashboard parts
+  (documents, live events, export buttons, plan review) are now driven
+  in headless Chromium by `tests/test_browser_smoke.py` (Phase 4, run
+  with `pytest -m browser`; needs `python -m playwright install
+  chromium`), against the app in stub mode only.
 - **Reranking**: still lexical (BM25-style), not a neural cross-
   encoder — disclosed via the reranker's own inspectable `signals`
   dict, not hidden behind a generic score.
@@ -682,8 +993,9 @@ Tracked honestly rather than left implicit:
   it) hasn't been execution-verified against it yet — `GRAPH_STORE_
   BACKEND` defaults to the already-verified local NetworkX path.
 - **Parent-child retrieval + context compression** (`app/core/
-  parent_child.py`): real, unit-tested, but not yet wired into the live
-  `HybridRetriever`/agent path — see the status table above.
+  parent_child.py`): wired in for uploaded documents (Phase 3), but not
+  yet into the built-in corpus path (`HybridRetriever`) — see the status
+  table above.
 
 ## LLM providers
 
@@ -1009,7 +1321,7 @@ use (`app/adapters/pg_stores.py`). On ECS, set the Terraform variables
 `job_store_backend`, `trace_store_backend` (and `memory_store_backend`)
 to `postgres`. `POSTGRES_DSN` is injected from the `airw/postgres-dsn`
 Secrets Manager secret, which Terraform builds from the RDS endpoint
-and `rds_master_password`. Existing SQLite history is not migrated (it is
+and the `airw/rds-master-password` secret. Existing SQLite history is not migrated (it is
 ephemeral in production anyway). `storage_encrypted = true` is set on
 the RDS instance — applying it **replaces** the instance, which is only
 acceptable while it holds no real data.
@@ -1029,8 +1341,9 @@ app/
               # graph store (NetworkX/Neo4j) / memory store (SQLite/Postgres) / trace store / job store
   tools/      # Tool registry: calculator, sql_execute, vector_search (python_execute exists but is unregistered — see Security),
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
-  api/        # FastAPI app + HTML observability dashboard
-tests/        # pytest suite — 538 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
+  api/        # FastAPI app (dashboard.py serves the page below)
+  static/     # the dashboard: index.html, app.css, app.js (served at /dashboard and /static/)
+tests/        # pytest suite — 784 passed, 3 skipped (browser, see -m browser) on Python 3.12 (see "Dev environment notes");
               # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
               # real AWS account (see "AWS deployment"), not just validated

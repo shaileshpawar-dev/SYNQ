@@ -14,17 +14,22 @@ from app.adapters.graph_store import GraphStore
 from app.core.hybrid_search import HybridRetriever
 from app.tools.arxiv_search import ArxivSearchTool
 from app.tools.calculator import CalculatorTool
+from app.tools.document_search import DocumentSearchTool
 from app.tools.github_search import GitHubSearchTool
 from app.tools.graph_search import GraphSearchTool
 from app.tools.memory_search import MemorySearchTool
+from app.tools.provider_search import ProviderSearchTool
 from app.tools.registry import ToolRegistry
 from app.tools.sql_exec import SQLExecuteTool
 from app.tools.vector_search import DocumentationSearchTool, VectorSearchTool
 from app.tools.web_search import WebSearchTool
 
 
-def build_default_registry(retriever: HybridRetriever, graph: GraphStore, memory_store) -> ToolRegistry:
+def build_default_registry(retriever: HybridRetriever, graph: GraphStore, memory_store,
+                           user_id: str = "anonymous", document_store=None) -> ToolRegistry:
     registry = ToolRegistry()
+    # Phase 3 (C): bound to this run's user; see app/tools/document_search.py.
+    registry.register(DocumentSearchTool(user_id, document_store))
     registry.register(VectorSearchTool(retriever))
     registry.register(DocumentationSearchTool(retriever))
     registry.register(GraphSearchTool(graph))
@@ -32,6 +37,7 @@ def build_default_registry(retriever: HybridRetriever, graph: GraphStore, memory
     registry.register(GitHubSearchTool())
     registry.register(ArxivSearchTool())
     registry.register(WebSearchTool())
+    registry.register(ProviderSearchTool())
     registry.register(CalculatorTool())
     # python_execute (app/tools/python_exec.py) is deliberately NOT
     # registered (review item #21): its language-level checks were shown

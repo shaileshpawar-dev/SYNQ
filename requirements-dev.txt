@@ -14,3 +14,7 @@ pgserver>=0.1.4
 # see tests/test_phase5.py.
 python-hcl2>=8.0
 pyyaml>=6.0
+
+# Browser smoke test of the dashboard (tests/test_browser_smoke.py, review
+# item #20). Dev only; also needs `python -m playwright install chromium`.
+playwright==1.65.3

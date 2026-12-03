@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 import requests
 from pydantic import BaseModel, Field
@@ -19,7 +20,8 @@ class _Repo(BaseModel):
 
 class GitHubSearchTool(Tool):
     name = "github_search"
-    description = "Searches GitHub repositories via the live public api.github.com REST API (unauthenticated, rate-limited)."
+    description = ("Searches GitHub repositories via the live api.github.com REST API. Authenticated with "
+                   "GITHUB_TOKEN when set (higher rate limit), otherwise unauthenticated and rate-limited.")
     safety = ToolSafety.NETWORK
     timeout_s = 10.0
 
@@ -34,6 +36,9 @@ class GitHubSearchTool(Tool):
         url = "https://api.github.com/search/repositories"
         params = {"q": query, "sort": "stars", "order": "desc", "per_page": per_page}
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "synq-research-engine"}
+        token = os.environ.get("GITHUB_TOKEN", "").strip()
+        if token:  # Phase 3 (B): authenticated search, higher rate limit
+            headers["Authorization"] = f"Bearer {token}"
         resp = requests.get(url, params=params, headers=headers, timeout=self.timeout_s - 1)
         if resp.status_code != 200:
             return []

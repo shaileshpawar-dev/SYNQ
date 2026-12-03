@@ -22,6 +22,7 @@ from app.adapters.graph_store import first_sentence
 from app.core.models import AgentResult, Evidence, SubTask
 from app.tools.base import ToolError
 from app.tools.registry import ToolRegistry
+from app.tools.search_providers import configured_providers
 
 
 class BaseAgent:
@@ -190,32 +191,67 @@ class ArxivAgent(BaseAgent):
         return evidence, notes
 
 
+class DocumentAgent(BaseAgent):
+    """Phase 3 (C): searches the run owner's uploaded documents via the
+    document_search tool. Planned only when that user has documents."""
+    name = "document_agent"
+
+    async def _execute(self, subtask: SubTask, query_context: str, registry: ToolRegistry, run_id: str):
+        out = await registry.execute("document_search", {"query": query_context, "k": 5},
+                                      run_id=run_id, task_id=subtask.id, agent=self.name)
+        evidence = [
+            Evidence(
+                claim=h["excerpt"] or h["matched_sentence"],
+                source="user_document",
+                source_detail=f"{h['filename']} (part {h['chunk_index'] + 1})",
+                confidence=round(min(0.6 + h["score"], 0.9), 2),
+                agent=self.name,
+                document_id=h["doc_id"],
+            )
+            for h in out["hits"]
+        ]
+        return evidence, f"Found {len(evidence)} passage(s) in your uploaded documents."
+
+
 class WebSearchAgent(BaseAgent):
-    """Real web search via the web_search tool (Claude's server-side web_search)."""
+    """Real web search via the web_search tool (Claude's server-side
+    web_search, when ANTHROPIC_API_KEY is set) plus every enabled pluggable
+    provider (provider_search, Phase 3 item B). Provider results keep the
+    provider's name as their evidence `source`."""
     name = "websearch_agent"
 
     async def _execute(self, subtask: SubTask, query_context: str, registry: ToolRegistry, run_id: str):
+        evidence: list[Evidence] = []
+        notes: list[str] = []
         try:
             out = await registry.execute("web_search", {"query": query_context},
                                           run_id=run_id, task_id=subtask.id, agent=self.name)
+            if out["available"]:
+                evidence += [
+                    Evidence(claim=f"Web search result: {r['title']}", source="web_search_api",
+                             source_detail=r["url"], confidence=0.6, agent=self.name)
+                    for r in out["results"]
+                ]
+                notes.append(f"Live web search returned {len(out['results'])} result(s).")
+            else:
+                notes.append(out["reason"])
         except ToolError as e:
-            return [], f"Web search tool failed ({e.category.value}: {e.message}); continuing with other sources."
+            notes.append(f"Web search tool failed ({e.category.value}: {e.message}); continuing with other sources.")
 
-        if not out["available"]:
-            return [], out["reason"]
-
-        results = out["results"]
-        evidence = [
-            Evidence(
-                claim=f"Web search result: {r['title']}",
-                source="web_search_api",
-                source_detail=r["url"],
-                confidence=0.6,
-                agent=self.name,
-            )
-            for r in results
-        ]
-        return evidence, f"Live web search returned {len(evidence)} result(s)."
+        if configured_providers()[0]:  # no tool call (and no trace entry) when none is enabled
+            try:
+                out = await registry.execute("provider_search", {"query": query_context, "k": 5},
+                                              run_id=run_id, task_id=subtask.id, agent=self.name)
+                evidence += [
+                    Evidence(claim=f"{h['title']}: {h['snippet']}" if h["snippet"] else h["title"],
+                             source=h["provider"], source_detail=h["url"], confidence=0.6, agent=self.name)
+                    for h in out["hits"]
+                ]
+                notes.append(f"Search providers {', '.join(out['providers'])} returned {len(out['hits'])} result(s)"
+                             + (f"; failed: {', '.join(sorted(out['errors']))}" if out["errors"] else "") + ".")
+            except ToolError as e:
+                notes.append(f"Search providers failed ({e.category.value}: {e.message}).")
+        return evidence, " ".join(notes)
 
 
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"

@@ -105,12 +105,14 @@ def _tokens(text: str) -> set[str]:
     return {w for w in words if w not in _STOPWORDS and len(w) > 2}
 
 
-def compute_faithfulness(reasoning: ReasoningOutput, fused: FusedKnowledge) -> tuple[float, float]:
-    """Returns (faithfulness_score, hallucination_rate), both in [0, 1]."""
+def compute_faithfulness(reasoning: ReasoningOutput, fused: FusedKnowledge) -> tuple[float | None, float | None]:
+    """Returns (faithfulness_score, hallucination_rate), both in [0, 1].
+    N23: with no claims there is nothing to ground, so both are None
+    ("n/a"), not a perfect 1.0. Consumers skip None."""
     evidence_pool = [ev for evs in fused.clusters.values() for ev in evs]
     evidence_token_sets = [_tokens(ev.claim) for ev in evidence_pool]
     if not reasoning.claims:
-        return 1.0, 0.0
+        return None, None
 
     grounded = 0
     for claim in reasoning.claims:

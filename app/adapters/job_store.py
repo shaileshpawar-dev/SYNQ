@@ -35,6 +35,9 @@ _STAGE_ORDER = ["intent", "plan", "run_agents", "fuse", "reason", "verify",
 
 STALE_JOB_ERROR = "interrupted by server restart"
 DEFAULT_STALE_JOB_MINUTES = 30
+# Phase 3 (F): a plan-mode run nobody approves expires after this long.
+PLAN_APPROVAL_HOURS = 24
+PLAN_EXPIRED_ERROR = "plan was not approved within 24 hours"
 
 
 def stale_job_minutes() -> float:
@@ -49,6 +52,10 @@ def stale_job_minutes() -> float:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def plan_expiry_cutoff() -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=PLAN_APPROVAL_HOURS)).isoformat()
 
 
 class JobStore:
@@ -79,18 +86,47 @@ class JobStore:
                 )
                 """
             )
+            # Phase 3 (D): the run's progress events, streamed by
+            # GET /research/{id}/events. seq orders them within a run.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS job_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    data_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS job_events_run ON job_events (run_id, seq)")
             conn.commit()
 
-    def create(self, run_id: str, query: str, user_id: str) -> ResearchJob:
-        job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=JobStatus.QUEUED)
+    def create(self, run_id: str, query: str, user_id: str, status: JobStatus = JobStatus.QUEUED,
+               result: dict | None = None) -> ResearchJob:
+        job = ResearchJob(run_id=run_id, query=query, user_id=user_id, status=status, result=result)
         with closing(self._connect()) as conn:
             conn.execute(
-                "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (job.run_id, job.query, job.user_id, job.status.value, job.created_at, job.progress),
+                "INSERT INTO jobs (run_id, query, user_id, status, created_at, progress, result_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (job.run_id, job.query, job.user_id, job.status.value, job.created_at, job.progress,
+                 json.dumps(result) if result is not None else None),
             )
             conn.commit()
         return job
+
+    def approve(self, run_id: str, result: dict) -> bool:
+        """Phase 3 (F): awaiting_approval -> queued, atomically (a second
+        approval of the same run changes nothing and returns False).
+        created_at becomes the approval time: that is when the run enters
+        the queue, and the concurrency cap and stale recovery measure from it."""
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET status = ?, created_at = ?, result_json = ? WHERE run_id = ? AND status = ?",
+                (JobStatus.QUEUED.value, _now(), json.dumps(result), run_id, JobStatus.AWAITING_APPROVAL.value),
+            )
+            conn.commit()
+            return cur.rowcount == 1
 
     def mark_running(self, run_id: str) -> None:
         with closing(self._connect()) as conn:
@@ -132,6 +168,24 @@ class JobStore:
             )
             conn.commit()
 
+    def add_event(self, run_id: str, event_type: str, data: dict) -> None:
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "INSERT INTO job_events (run_id, created_at, type, data_json) VALUES (?, ?, ?, ?)",
+                (run_id, _now(), event_type, json.dumps(data)),
+            )
+            conn.commit()
+
+    def list_events(self, run_id: str, after_seq: int = 0) -> list[dict]:
+        """The run's events with seq > after_seq, oldest first."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT seq, created_at, type, data_json FROM job_events "
+                "WHERE run_id = ? AND seq > ? ORDER BY seq",
+                (run_id, after_seq),
+            ).fetchall()
+        return [{"seq": r[0], "at": r[1], "type": r[2], "data": json.loads(r[3])} for r in rows]
+
     def get(self, run_id: str) -> ResearchJob | None:
         with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
@@ -146,6 +200,7 @@ class JobStore:
         rather than silently succeeding."""
         with closing(self._connect()) as conn:
             cur = conn.execute("DELETE FROM jobs WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM job_events WHERE run_id = ?", (run_id,))
             conn.commit()
             return cur.rowcount > 0
 
@@ -176,8 +231,13 @@ class JobStore:
                 (JobStatus.FAILED.value, _now(), STALE_JOB_ERROR,
                  JobStatus.QUEUED.value, JobStatus.RUNNING.value, cutoff),
             )
+            expired = conn.execute(
+                "UPDATE jobs SET status = ?, completed_at = ?, error = ? WHERE status = ? AND created_at < ?",
+                (JobStatus.FAILED.value, _now(), PLAN_EXPIRED_ERROR, JobStatus.AWAITING_APPROVAL.value,
+                 plan_expiry_cutoff()),
+            )
             conn.commit()
-            return cur.rowcount
+            return cur.rowcount + expired.rowcount
 
     def list_recent(self, limit: int = 20, user_id: str | None = None) -> list[ResearchJob]:
         """Newest first; with user_id, only that caller's runs (#15)."""

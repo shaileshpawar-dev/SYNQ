@@ -103,10 +103,13 @@ def test_generic_matches_never_stand_in_for_a_specific_term():
     assert _keeps("What are the latency and cost of MongoDB?", "MongoDB latency is low.", source="web_search_api")
 
 
-def test_all_generic_question_needs_two_matches_from_the_seed_corpus_only():
+def test_all_generic_question_gets_nothing_from_the_seed_corpus():
+    # Phase 3 (A3): was "...needs two matches from the seed corpus". An
+    # all-generic question has no AI-system anchor term, so built-in corpus
+    # items are now never eligible for it; live sources still need one match.
     query = "How do I reduce latency and cost?"
     assert not _keeps(query, "Latency matters.")
-    assert _keeps(query, "Latency and cost matter.")
+    assert not _keeps(query, "Latency and cost matter.")
     assert _keeps(query, "Latency matters.", source="web_search_api")
 
 
@@ -137,4 +140,6 @@ def test_words_sharing_only_a_prefix_do_not_match(query, claim):
     ("knowledge graph", "Knowledge-graph backed facts."),
 ])
 def test_plurals_and_hyphens_still_match(query, claim):
-    assert _keeps(query, claim)
+    # Phase 3 (A3): a live source, so the built-in corpus's anchor rule
+    # (these queries name no AI system) doesn't mask the stemming check.
+    assert _keeps(query, claim, source="web_search_api")
