@@ -60,3 +60,11 @@ def test_nothing_needs_a_targeted_plan():
     for rel in ("infra/main.tf", "infra/backend.tf", ".github/workflows/ci.yml", "README.md"):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert not re.search(r"(?<![\w-])-target\b", text), rel
+
+
+def test_ecs_service_ignores_the_autoscaled_desired_count():
+    """Application Auto Scaling owns desired_count; without this every full
+    plan would try to put the service back to 1 task."""
+    svc = _block('resource "aws_ecs_service" "airw_api"')
+    assert "lifecycle" in svc
+    assert re.search(r"ignore_changes\s*=\s*\[[^\]]*\bdesired_count\b[^\]]*\]", svc[svc.index("lifecycle"):])

@@ -483,6 +483,12 @@ resource "aws_ecs_service" "airw_api" {
     aws_lb_listener.airw_api,
     aws_cloudwatch_log_group.airw_api,
   ]
+
+  # Review item #11: Application Auto Scaling (below) owns the task count;
+  # without this every full plan would put the service back to 1 task.
+  lifecycle {
+    ignore_changes = [desired_count]
+  }
 }
 
 resource "aws_lb" "airw_api" {
