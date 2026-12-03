@@ -141,3 +141,22 @@ def test_per_user_visibility_and_delete_through_the_api(pg_docs, monkeypatch):
     assert client.delete(f"/documents/{doc_id}", headers=USER_HEADERS).status_code == 204
     assert client.get("/documents", headers=USER_HEADERS).json() == []
     assert pg_docs.docs_where("doc_id", doc_id) == []
+
+
+def test_other_threads_wait_instead_of_joining_an_open_write_transaction(pg_docs):
+    """Self-review: the process shares one connection. A read from another
+    request thread must not run inside an upload's transaction (it would
+    see uncommitted rows, and an error in it would abort the upload); it
+    waits until the transaction ends."""
+    import threading
+
+    row = ("tx:0", "uncommitted text", {"source_type": "user_document", "doc_id": "tx", "user_id": "dave"})
+    seen: list[int] = []
+    reader = threading.Thread(target=lambda: seen.append(len(pg_docs.docs_where("doc_id", "tx"))))
+    with pg_docs.write_lock("synq-documents:dave"):
+        pg_docs.add_many([row])
+        reader.start()
+        reader.join(timeout=1.0)
+        assert reader.is_alive(), "the reader ran inside the open write transaction"
+    reader.join(timeout=10)
+    assert seen == [1]  # it ran after the commit and saw the committed row

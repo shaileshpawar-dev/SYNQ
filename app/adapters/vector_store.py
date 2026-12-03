@@ -178,6 +178,11 @@ class PgVectorStore(VectorStore):
         from pgvector.psycopg import register_vector
 
         self._dsn = dsn
+        # Phase 4 review: one connection is shared by every request thread
+        # (get_document_vector_store caches the store). Every use of it holds
+        # this lock, and write_lock holds it for its whole transaction, so no
+        # other thread's query can run inside (or abort) that transaction.
+        self._lock = threading.RLock()
         self._vectorizer = HashingVectorizer(n_features=self.DIM, alternate_sign=False, norm="l2")
         self._conn = psycopg.connect(dsn, autocommit=True)
         self._conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
@@ -202,61 +207,68 @@ class PgVectorStore(VectorStore):
         return self._vectorizer.transform([text]).toarray()[0].astype("float32")
 
     def add(self, doc_id: str, text: str, metadata: dict) -> None:
-        emb = self._embed(text)
-        self._conn.execute(
-            f"INSERT INTO {self._table} (id, text, metadata, embedding) VALUES (%s, %s, %s, %s) "
-            "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
-            "metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding",
-            (doc_id, text, json.dumps(metadata), emb),
-        )
-
-    def add_many(self, items: list[tuple[str, str, dict]]) -> None:
-        """One transaction: a document is stored completely or not at all."""
-        rows = [(doc_id, text, json.dumps(metadata), self._embed(text)) for doc_id, text, metadata in items]
-        with self._conn.transaction(), self._conn.cursor() as cur:
-            cur.executemany(
+        with self._lock:
+            emb = self._embed(text)
+            self._conn.execute(
                 f"INSERT INTO {self._table} (id, text, metadata, embedding) VALUES (%s, %s, %s, %s) "
                 "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
                 "metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding",
-                rows,
+                (doc_id, text, json.dumps(metadata), emb),
             )
+
+    def add_many(self, items: list[tuple[str, str, dict]]) -> None:
+        """One transaction: a document is stored completely or not at all."""
+        with self._lock:
+            rows = [(doc_id, text, json.dumps(metadata), self._embed(text)) for doc_id, text, metadata in items]
+            with self._conn.transaction(), self._conn.cursor() as cur:
+                cur.executemany(
+                    f"INSERT INTO {self._table} (id, text, metadata, embedding) VALUES (%s, %s, %s, %s) "
+                    "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
+                    "metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding",
+                    rows,
+                )
 
     @contextlib.contextmanager
     def write_lock(self, key: str) -> Iterator[None]:
         """A transaction holding pg_advisory_xact_lock(key): a second API
         task (another ECS container) doing the same check waits here.
         Writes inside it (add_many) become savepoints of this transaction."""
-        with self._conn.transaction():
+        with self._lock, self._conn.transaction():
             self._conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
             yield
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def search(self, query: str, k: int = 5) -> list[dict]:
-        q_emb = self._embed(query)
-        rows = self._conn.execute(
-            "SELECT id, text, metadata, 1 - (embedding <=> %s) AS score "
-            f"FROM {self._table} ORDER BY embedding <=> %s LIMIT %s",
-            (q_emb, q_emb, k),
-        ).fetchall()
-        return [{"id": r[0], "text": r[1], "metadata": r[2], "score": float(r[3])} for r in rows]
+        with self._lock:
+            q_emb = self._embed(query)
+            rows = self._conn.execute(
+                "SELECT id, text, metadata, 1 - (embedding <=> %s) AS score "
+                f"FROM {self._table} ORDER BY embedding <=> %s LIMIT %s",
+                (q_emb, q_emb, k),
+            ).fetchall()
+            return [{"id": r[0], "text": r[1], "metadata": r[2], "score": float(r[3])} for r in rows]
 
     def persist(self) -> None:
         pass  # Postgres persists on write; nothing to flush
 
     def all_docs(self) -> list[dict]:
-        rows = self._conn.execute(f"SELECT id, text, metadata FROM {self._table}").fetchall()
-        return [{"id": r[0], "text": r[1], "metadata": r[2]} for r in rows]
+        with self._lock:
+            rows = self._conn.execute(f"SELECT id, text, metadata FROM {self._table}").fetchall()
+            return [{"id": r[0], "text": r[1], "metadata": r[2]} for r in rows]
 
     def delete_where(self, field: str, value: str) -> int:
-        cur = self._conn.execute(f"DELETE FROM {self._table} WHERE metadata->>%s = %s", (field, value))
-        return cur.rowcount
+        with self._lock:
+            cur = self._conn.execute(f"DELETE FROM {self._table} WHERE metadata->>%s = %s", (field, value))
+            return cur.rowcount
 
     def docs_where(self, field: str, value: str) -> list[dict]:
-        rows = self._conn.execute(f"SELECT id, text, metadata FROM {self._table} WHERE metadata->>%s = %s",
-                                  (field, value)).fetchall()
-        return [{"id": r[0], "text": r[1], "metadata": r[2]} for r in rows]
+        with self._lock:
+            rows = self._conn.execute(f"SELECT id, text, metadata FROM {self._table} WHERE metadata->>%s = %s",
+                                      (field, value)).fetchall()
+            return [{"id": r[0], "text": r[1], "metadata": r[2]} for r in rows]
 
 def get_vector_store() -> VectorStore:
     backend = os.environ.get("VECTOR_STORE_BACKEND", "faiss")
