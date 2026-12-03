@@ -131,7 +131,9 @@ jobs:
   # Repository secrets: AWS_ROLE_ARN (OIDC), ECR_REPOSITORY,
   # TFPLAN_PASSPHRASE, TF_VAR_vpc_id, TF_VAR_vpc_subnet_ids,
   # TF_VAR_anthropic_api_key, TF_VAR_synq_api_keys, TF_VAR_synq_admin_api_key,
-  # TF_VAR_db_subnet_group_subnet_ids. The RDS master password is not a
+  # TF_VAR_db_subnet_group_subnet_ids, TF_VAR_alert_email (alarm and budget
+  # emails, review item #19; a secret so it stays out of plan logs). The RDS
+  # master password is not a
   # setting: Terraform reads it from the airw/rds-master-password secret
   # (review item #11).
   # Optional secrets: TF_VAR_gemini_api_key (required when
@@ -144,8 +146,8 @@ jobs:
   # TF_VAR_gemini_model, TF_VAR_vector_store_backend,
   # TF_VAR_memory_store_backend, TF_VAR_graph_store_backend,
   # TF_VAR_job_store_backend, TF_VAR_trace_store_backend,
-  # TF_VAR_min_capacity, TF_VAR_max_capacity, TF_VAR_alert_email (alarm and
-  # budget emails, review item #19), TF_VAR_monthly_budget_usd.
+  # TF_VAR_min_capacity, TF_VAR_max_capacity, TF_VAR_monthly_budget_usd
+  # (AWS Budget, review item #19).
   # Optional variables: TF_VAR_domain_name and TF_VAR_route53_zone_id (set
   # both, or HTTPS is not configured / is removed), TF_VAR_search_providers
   # and TF_VAR_searxng_url (blank = no pluggable search providers).
@@ -238,7 +240,7 @@ jobs:
       TF_VAR_trace_store_backend: ${{ vars.TF_VAR_trace_store_backend }}
       TF_VAR_min_capacity: ${{ vars.TF_VAR_min_capacity }}
       TF_VAR_max_capacity: ${{ vars.TF_VAR_max_capacity }}
-      TF_VAR_alert_email: ${{ vars.TF_VAR_alert_email }}
+      TF_VAR_alert_email: ${{ secrets.TF_VAR_alert_email }}
       TF_VAR_monthly_budget_usd: ${{ vars.TF_VAR_monthly_budget_usd }}
       TF_VAR_domain_name: ${{ vars.TF_VAR_domain_name }}
       TF_VAR_route53_zone_id: ${{ vars.TF_VAR_route53_zone_id }}

@@ -56,6 +56,16 @@ def test_alb_5xx_rate_uses_metric_math_over_request_count():
     assert 'comparison_operator = "GreaterThanThreshold"' in alarm
 
 
+def test_alb_5xx_rate_fires_in_a_total_outage():
+    """Self-review: with no healthy target the ALB answers 503 itself and
+    RequestCount (only requests that reached a target) is 0. Dividing by
+    RequestCount alone made that read as 0%. The ALB's own 5xx must be in
+    the denominator, and the rate is capped at 100."""
+    expr = re.search(r'id\s*=\s*"rate"\s*\n\s*expression\s*=\s*"([^"]+)"', _alarm("alb_5xx_rate")).group(1)
+    assert "FILL(requests, 0) + FILL(elb5xx, 0)" in expr
+    assert expr.startswith("MIN([100, ")
+
+
 def test_unhealthy_target_count_above_zero():
     alarm = _alarm("alb_unhealthy_targets")
     assert 'metric_name         = "UnHealthyHostCount"' in alarm
@@ -102,6 +112,11 @@ def test_new_variables_reach_the_ci_plan_and_the_readme():
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     env = wf["jobs"]["plan"]["env"]
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    # Self-review: the owner's email must not appear in public plan logs, so
+    # it is a sensitive variable passed from a secret.
+    assert env["TF_VAR_alert_email"] == "${{ secrets.TF_VAR_alert_email }}"
+    assert re.search(r"sensitive\s*=\s*true", _block('variable "alert_email"'))
+    assert env["TF_VAR_monthly_budget_usd"] == "${{ vars.TF_VAR_monthly_budget_usd }}"
     for name in ("alert_email", "monthly_budget_usd"):
-        assert env[f"TF_VAR_{name}"] == f"${{{{ vars.TF_VAR_{name} }}}}"
         assert f"`TF_VAR_{name}`" in readme
+    assert "| `TF_VAR_alert_email` | secret |" in readme

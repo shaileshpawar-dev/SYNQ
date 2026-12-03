@@ -784,6 +784,8 @@ resource "aws_appautoscaling_policy" "airw_api_cpu" {
 variable "alert_email" {
   description = "Email address subscribed to the alerts SNS topic (must confirm the subscription email)"
   type        = string
+  # Personal data: kept out of plan output (CI plan logs are visible to repo readers).
+  sensitive = true
 }
 
 variable "monthly_budget_usd" {
@@ -825,7 +827,9 @@ resource "aws_sns_topic_subscription" "alerts_email" {
 }
 
 # 5xx responses (from the ALB itself or the app) above 5% of requests for
-# two 5-minute periods. No traffic counts as 0%.
+# two 5-minute periods. No traffic counts as 0%. RequestCount only counts
+# requests that reached a target, so the ALB's own 5xx (e.g. 503 with no
+# healthy target) are added to the denominator: a total outage reads 100%.
 resource "aws_cloudwatch_metric_alarm" "alb_5xx_rate" {
   alarm_name          = "airw-alb-5xx-rate"
   alarm_description   = "ALB 5xx responses above 5% of requests"
@@ -838,7 +842,7 @@ resource "aws_cloudwatch_metric_alarm" "alb_5xx_rate" {
 
   metric_query {
     id          = "rate"
-    expression  = "IF(requests > 0, 100 * (FILL(elb5xx, 0) + FILL(target5xx, 0)) / requests, 0)"
+    expression  = "MIN([100, IF(FILL(requests, 0) + FILL(elb5xx, 0) > 0, 100 * (FILL(elb5xx, 0) + FILL(target5xx, 0)) / (FILL(requests, 0) + FILL(elb5xx, 0)), 0)])"
     label       = "5xx percent"
     return_data = true
   }

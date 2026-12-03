@@ -505,7 +505,7 @@ and names what's missing. Set these to match what production runs today:
 | `TF_VAR_trace_store_backend` | variable | `sqlite` or `postgres` |
 | `TF_VAR_min_capacity` | variable | Minimum ECS tasks (Terraform default 1) |
 | `TF_VAR_max_capacity` | variable | Maximum ECS tasks (Terraform default 4) |
-| `TF_VAR_alert_email` | variable | `alert_email`: receives alarm and budget emails (confirm the SNS subscription email after the first apply) |
+| `TF_VAR_alert_email` | secret | `alert_email`: receives alarm and budget emails (confirm the SNS subscription email after the first apply); sensitive, so it stays out of plan logs |
 | `TF_VAR_monthly_budget_usd` | variable | `monthly_budget_usd`: monthly cost budget in USD (Terraform default 25) |
 | `TF_VAR_domain_name` | variable, optional | HTTPS domain. **If production uses one, leaving `domain_name` blank removes HTTPS** |
 | `TF_VAR_route53_zone_id` | variable, optional | Required when `domain_name` is set |
