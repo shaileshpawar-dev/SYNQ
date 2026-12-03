@@ -1013,7 +1013,6 @@ output "rds_endpoint" {
 # ---------------------------------------------------------------------------
 # Remaining production hardening / follow-up work
 #
-# - Remote Terraform state backend (S3 + locking)
 # - Neo4j external management
 # - HTTPS/ACM when a real domain is supplied
 # ---------------------------------------------------------------------------
