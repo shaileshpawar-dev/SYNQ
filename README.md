@@ -870,6 +870,34 @@ Run for real in this environment, not assumed from code review:
   `reasoning_model_used = "template:deterministic"` (no LLM key set in
   that check, correctly labeled, not disguised as real inference).
 
+## Benchmark
+
+[`scripts/benchmark.py`](scripts/benchmark.py) runs a fixed question set
+through the HTTP API, the way a user would (`POST /research`, poll
+`/status`, read the result), and writes `reports/benchmark-<date>.json`
+and `.md`:
+
+```bash
+SYNQ_BENCHMARK_API_KEY=<a key allowed to start research> \
+  python scripts/benchmark.py --base-url http://127.0.0.1:8000
+```
+
+- **Questions**: [`benchmarks/simpleqa_50.json`](benchmarks/simpleqa_50.json),
+  50 questions from OpenAI's public SimpleQA test set (every 86th row of
+  the 4,326, so not hand-picked), with the source URL, the file's SHA-256
+  and the MIT licence ([`benchmarks/LICENSE-simpleqa.txt`](benchmarks/LICENSE-simpleqa.txt)).
+- **Metrics**: accuracy, citation rate (completed runs with at least one
+  cited evidence item), mean latency, cost (the runs' own `cost_usd`), and
+  the real-inference rate.
+- **Grader**: a lenient string match (the gold answer appears in the
+  report text, References excluded). It is **not** SimpleQA's official LLM
+  grader and can count a hedged answer as correct; the output says so.
+
+**No benchmark numbers are published yet.** The script has only been run
+against the hermetic stub model in tests (`tests/test_benchmark.py`), and
+stub numbers say nothing about answer quality. A real run against a real
+model is a separate, approved step.
+
 ## What's still not done
 
 Tracked honestly rather than left implicit:

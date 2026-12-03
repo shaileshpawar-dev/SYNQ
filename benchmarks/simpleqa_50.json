@@ -1,0 +1,414 @@
+{
+ "name": "SimpleQA 50-question subset",
+ "source": "https://openaipublic.blob.core.windows.net/simple-evals/simple_qa_test_set.csv",
+ "source_paper": "Wei et al., 'Measuring short-form factuality in large language models' (OpenAI, 2024), arXiv:2411.04368",
+ "source_repository": "https://github.com/openai/simple-evals",
+ "licence": "MIT (Copyright (c) 2024 OpenAI), the licence of openai/simple-evals, which publishes this file; see benchmarks/LICENSE-simpleqa.txt",
+ "source_rows": 4326,
+ "source_sha256": "feee3f7e7db3617e94e8fcf1977b756ec420ef8568f4e0fcbbe0e92e9d5fc032",
+ "retrieved": "2026-12-03",
+ "selection": "every 86th row of the source CSV (0-based rows 0, 86, ..., 4214); fixed, not hand-picked",
+ "fields": "problem and answer verbatim; topic and answer_type from the metadata column; source URLs dropped",
+ "questions": [
+  {
+   "id": "simpleqa-0",
+   "row": 0,
+   "problem": "Who received the IEEE Frank Rosenblatt Award in 2010?",
+   "answer": "Michio Sugeno",
+   "topic": "Science and technology",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-86",
+   "row": 86,
+   "problem": "Which two scientists (first and last names) are credited with first isolating *Azotobacter salinestris* from saline soils?",
+   "answer": "William J. Page and Shailaja Shivprasad ",
+   "topic": "Science and technology",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-172",
+   "row": 172,
+   "problem": "On what day, month, and year did Mereta Mita die, and what was the reason behind her death?",
+   "answer": "Mita died suddenly on 31 May 2010, after collapsing outside the studios of Māori Television.",
+   "topic": "Other",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-258",
+   "row": 258,
+   "problem": "What is the name (first and last) of the 11th President of the University of Northern Iowa?",
+   "answer": "Mark A. Nook",
+   "topic": "Other",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-344",
+   "row": 344,
+   "problem": "What month and year did the Large Hadron Collider reopen after it closed for maintenance and further upgrades at the end of 2018?",
+   "answer": "April 2022",
+   "topic": "Science and technology",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-430",
+   "row": 430,
+   "problem": "In what year was American music producer George Avakian appointed as head of the international department at Columbia Records?",
+   "answer": "1948.",
+   "topic": "Music",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-516",
+   "row": 516,
+   "problem": "What was the age range of the drivers whose EEG data was collected in the 2021 research paper titled \"EEG-Based Driving Fatigue Detection Using a Two-Level Learning Hierarchy Radial Basis Function\" by Ziwu Ren et al.?",
+   "answer": "23-27",
+   "topic": "Science and technology",
+   "answer_type": "Number"
+  },
+  {
+   "id": "simpleqa-602",
+   "row": 602,
+   "problem": "On what day, month, and year was Javier Zanetti's first daughter born?",
+   "answer": "11 June 2005",
+   "topic": "Sports",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-688",
+   "row": 688,
+   "problem": "From which president did Yo-Yo Ma receive the Presidential Medal of Freedom?",
+   "answer": "President Obama ",
+   "topic": "Politics",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-774",
+   "row": 774,
+   "problem": "What were the names of the three announcers of the radio show \"The American Album of Familiar Music\"?",
+   "answer": " André Baruch, Howard Claney, and Roger Krupp.",
+   "topic": "Music",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-860",
+   "row": 860,
+   "problem": "Which Indian squash player won the 2017 Men’s Makati Open Squash tournament?",
+   "answer": " Harinder Pal Sandhu",
+   "topic": "Sports",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-946",
+   "row": 946,
+   "problem": "Who set the Guinness World Record by building the largest Nerf gun, measuring 3.81 meters (12 feet 6 inches), on October 15, 2021?",
+   "answer": "Michael Pick",
+   "topic": "Other",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-1032",
+   "row": 1032,
+   "problem": "From which Israeli university did Judith Feist Hemmendinger receive her master's degree?",
+   "answer": "Bar-Ilan University",
+   "topic": "Other",
+   "answer_type": "Place"
+  },
+  {
+   "id": "simpleqa-1118",
+   "row": 1118,
+   "problem": "What was the name of the award Mary Munson Runge received from the American Pharmacists Association in 1996?",
+   "answer": " Hugo H. Schaefer Award",
+   "topic": "Other",
+   "answer_type": "Other"
+  },
+  {
+   "id": "simpleqa-1204",
+   "row": 1204,
+   "problem": "What is the first and last name of the host who interviewed military pilot Eugene Bullard on NBC’s \"Today Show\"?",
+   "answer": "Dave Garroway ",
+   "topic": "TV shows",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-1290",
+   "row": 1290,
+   "problem": "What is the name of the member of the judging panel who crowned Reita Faria, the winner of Miss World 1966?",
+   "answer": "Lady Annabel Birley",
+   "topic": "Other",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-1376",
+   "row": 1376,
+   "problem": "In what year did Thomas D. Wilson (\"Big Tom\" Wilson) marry Niagara Ray, the daughter of Amos Ray?",
+   "answer": "1852",
+   "topic": "History",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-1462",
+   "row": 1462,
+   "problem": "In which year was George Nathaniel Curzon, 1st Marquess Curzon of Kedleston, elected to the House of Lords?",
+   "answer": "1908",
+   "topic": "Politics",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-1548",
+   "row": 1548,
+   "problem": "What was the first historically Black college to be accredited by the Southern Association of Colleges and Schools?",
+   "answer": "Fisk University",
+   "topic": "History",
+   "answer_type": "Place"
+  },
+  {
+   "id": "simpleqa-1634",
+   "row": 1634,
+   "problem": "On what month, day, and year was the 1976 case of Estelle v. Gamble decided by the Supreme Court of the United States?",
+   "answer": "November 30, 1976",
+   "topic": "Politics",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-1720",
+   "row": 1720,
+   "problem": "What day, month, and year did New Zealand's Prime Minister, Christopher Luxon, marry his wife Amanda?",
+   "answer": "8 January 1994",
+   "topic": "Politics",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-1806",
+   "row": 1806,
+   "problem": "Who was the first transgender person in Argentina to get her name and gender on her government-issued ID legally changed?",
+   "answer": "Florencia de la V",
+   "topic": "Politics",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-1892",
+   "row": 1892,
+   "problem": "At which technology park in Liverpool was Psygnosis Limited headquartered starting in 1995?",
+   "answer": "Wavertree Technology Park",
+   "topic": "Video games",
+   "answer_type": "Place"
+  },
+  {
+   "id": "simpleqa-1978",
+   "row": 1978,
+   "problem": "What band opened on Sunday, September 6, 1992, at Ieperfest Hardcore '92 festival?",
+   "answer": "Abolition",
+   "topic": "Music",
+   "answer_type": "Other"
+  },
+  {
+   "id": "simpleqa-2064",
+   "row": 2064,
+   "problem": "How many balls did Ishan Kishan play in the Indian Premier League 2019 final match between CSK and MI on May 12, 2019?",
+   "answer": "26",
+   "topic": "Sports",
+   "answer_type": "Number"
+  },
+  {
+   "id": "simpleqa-2150",
+   "row": 2150,
+   "problem": "In which year did a mouse eradication program first commence on the volcanic island called Gough Island in the South Atlantic Ocean?",
+   "answer": "2021",
+   "topic": "Geography",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-2236",
+   "row": 2236,
+   "problem": "What month, day, and year was Lori Vallow Daybell sentenced to prison?",
+   "answer": "July 31, 2023.",
+   "topic": "Other",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-2322",
+   "row": 2322,
+   "problem": "What is the first and last name of the sculptor who created the statue of Christopher Codrington at All Souls College?",
+   "answer": "Sir Henry Cheere",
+   "topic": "Art",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-2408",
+   "row": 2408,
+   "problem": "From which constituency did Justice Mohammad Afzal Cheema, former Deputy Speaker of the National Assembly of Pakistan, become a member of the National Assembly of Pakistan in 1962?",
+   "answer": "Toba Tek Singh",
+   "topic": "Politics",
+   "answer_type": "Place"
+  },
+  {
+   "id": "simpleqa-2494",
+   "row": 2494,
+   "problem": "On what day, month, and year was it announced that Les Dennis would guest host the British show Countdown due to Colin Murray testing positive for COVID-19?",
+   "answer": "25th, July 2022",
+   "topic": "TV shows",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-2580",
+   "row": 2580,
+   "problem": "In what month and year did New York State Representative Paul Tonko resign as CEO of the New York State Energy Research and Development Authority?",
+   "answer": "April 2008",
+   "topic": "Politics",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-2666",
+   "row": 2666,
+   "problem": "The Community Hall (23 Grenville Street), purchased in 1935 by a group of residents in Burritts Rapids, Ontario, was built in 1840 as a general store by a man named what?",
+   "answer": "John Strahan French",
+   "topic": "History",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-2752",
+   "row": 2752,
+   "problem": "In which NYC borough was painter Benjamin Abramowitz born in 1917?",
+   "answer": "Brooklyn",
+   "topic": "Art",
+   "answer_type": "Place"
+  },
+  {
+   "id": "simpleqa-2838",
+   "row": 2838,
+   "problem": "In Table 2 in the Transformer paper (2017), which two languages did they use for their translation results?",
+   "answer": "German and French",
+   "topic": "Science and technology",
+   "answer_type": "Other"
+  },
+  {
+   "id": "simpleqa-2924",
+   "row": 2924,
+   "problem": "In which month and year did Apple stop referring to Darwin by name on its website?",
+   "answer": "January 2023",
+   "topic": "Science and technology",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-3010",
+   "row": 3010,
+   "problem": "From which university did Louise M. Antony (American philosopher) receive her bachelor's degree in philosophy?",
+   "answer": "Syracuse University",
+   "topic": "Other",
+   "answer_type": "Place"
+  },
+  {
+   "id": "simpleqa-3096",
+   "row": 3096,
+   "problem": "Name the plant taxonomist who identified all the plant specimens collected for the study in the article \"The local medicinal plant knowledge in Kashmir Western Himalaya: A way to foster ecological transition via community-centred health-seeking strategies\"?",
+   "answer": "Dr Mushtaq Ahmad",
+   "topic": "Science and technology",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-3182",
+   "row": 3182,
+   "problem": "On what day, month, and year was the footballer Michael Anderson Pereira da Silva born?",
+   "answer": "February 16, 1983",
+   "topic": "Sports",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-3268",
+   "row": 3268,
+   "problem": "In which year and month did El Cielo receive its first Michelin star in Miami?",
+   "answer": "June 2022",
+   "topic": "Art",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-3354",
+   "row": 3354,
+   "problem": "What EP did Machine Girl release in 2016?",
+   "answer": "MACHINE GIRL VS MACHINE GIRL",
+   "topic": "Music",
+   "answer_type": "Other"
+  },
+  {
+   "id": "simpleqa-3440",
+   "row": 3440,
+   "problem": "In which year was the Bronze Wrangler first awarded?",
+   "answer": "1961",
+   "topic": "Art",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-3526",
+   "row": 3526,
+   "problem": "Which interstate is located near Ramby Avenue, where the KTCZ-FM transmitter on the KMSP Tower is located?",
+   "answer": "Interstate 694",
+   "topic": "Geography",
+   "answer_type": "Number"
+  },
+  {
+   "id": "simpleqa-3612",
+   "row": 3612,
+   "problem": "Who was born on 11 March 1957 and was a former Solicitor General for Scotland, a Senator of the College of Justice, and former Chairman of the Scottish Law Commission?",
+   "answer": "Paul Benedict Cullen",
+   "topic": "Politics",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-3698",
+   "row": 3698,
+   "problem": "How many siblings did Pauline LaFon Gore have?",
+   "answer": "5",
+   "topic": "Politics",
+   "answer_type": "Number"
+  },
+  {
+   "id": "simpleqa-3784",
+   "row": 3784,
+   "problem": "What was the first Nike running shoe?",
+   "answer": "The Nike Cortez",
+   "topic": "Sports",
+   "answer_type": "Other"
+  },
+  {
+   "id": "simpleqa-3870",
+   "row": 3870,
+   "problem": "In feet, what is the max depth of Dal Lake located in Srinagar?",
+   "answer": "20 feet.",
+   "topic": "Geography",
+   "answer_type": "Number"
+  },
+  {
+   "id": "simpleqa-3956",
+   "row": 3956,
+   "problem": "What is the developmental code for Firazorexton, an orally active, brain-permeable orexin type 2 receptor agonist?",
+   "answer": " TAK-994",
+   "topic": "Science and technology",
+   "answer_type": "Other"
+  },
+  {
+   "id": "simpleqa-4042",
+   "row": 4042,
+   "problem": "What was the last name of the senator from New York who presented Reverend Billy Graham with the Gold Award of the George Washington Carver Memorial Institute in 1964?",
+   "answer": "Javits ",
+   "topic": "Politics",
+   "answer_type": "Person"
+  },
+  {
+   "id": "simpleqa-4128",
+   "row": 4128,
+   "problem": "During which years did Margaret Hamburg work as a clinical instructor for Georgetown University School of Medicine?",
+   "answer": "1986 to 1990",
+   "topic": "Politics",
+   "answer_type": "Date"
+  },
+  {
+   "id": "simpleqa-4214",
+   "row": 4214,
+   "problem": "On what date (day, month, year) did composer Sigrid Ingeborg Henriette Wienecke die?",
+   "answer": "April 18, 1907",
+   "topic": "Music",
+   "answer_type": "Date"
+  }
+ ]
+}
