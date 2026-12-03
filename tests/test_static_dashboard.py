@@ -34,14 +34,16 @@ def test_dashboard_url_serves_the_static_page():
     resp = client.get("/dashboard")
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
-    assert resp.text == (STATIC / "index.html").read_text(encoding="utf-8")
+    # Byte-exact: read_text() would translate CRLF, so on a Windows checkout
+    # (core.autocrlf) the comparison failed although the page was served intact.
+    assert resp.content == (STATIC / "index.html").read_bytes()
 
 
 def test_static_assets_are_served_with_their_types():
     client = TestClient(app)
     js = client.get("/static/app.js")
     assert js.status_code == 200 and "javascript" in js.headers["content-type"]
-    assert js.text == _js()
+    assert js.content == (STATIC / "app.js").read_bytes()
     css = client.get("/static/app.css")
     assert css.status_code == 200 and "text/css" in css.headers["content-type"]
     assert client.get("/static/../api/main.py").status_code == 404
