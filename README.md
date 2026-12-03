@@ -276,6 +276,52 @@ and Claude-direct↔Bedrock↔Gemini for reasoning — see the status table
 below for exactly which paths are execution-verified versus written-
 and-unit-tested-only.
 
+## Project status
+
+Every item from the project review (#1–#30), as of Phase 4 Part A.
+**done** means the code and its tests are in this repository and pass.
+**needs-human** means the code is done but the last step is one only the
+owner can take (an AWS apply, a secret, a token, a push), so it is not
+verified yet. **partial** means part of the item is still open. Nothing
+here says what is currently running on AWS: that is whatever was last
+applied, which this repository can't check.
+
+| # | Item | Status | Evidence / what is left |
+| --- | --- | --- | --- |
+| 1 | API-key auth on write routes, admin-only delete | done | `tests/test_api_auth.py` |
+| 2 | Rate limit and concurrent-job cap | done | `tests/test_api_auth.py` (429 tests) |
+| 3 | Leaked GitHub token | needs-human | Revoke and reissue the token |
+| 4 | CI triggers on `master` | needs-human | `tests/test_ci_workflow.py`; a green run on `master` after a push |
+| 5 | Real inference in production | needs-human | Gemini/Anthropic path in `infra/main.tf`, `tests/test_infra.py`, `tests/test_health.py`; real-inference rate > 0 in production not yet seen |
+| 6 | Run history in RDS Postgres | needs-human | `tests/test_pg_stores.py` (real Postgres); surviving a redeploy not yet seen |
+| 7 | Relevance scoring before fusion | done | `tests/test_relevance*.py`, `tests/test_phase3_anchor.py`; matches words, not meaning (no embedding model) |
+| 8 | Claim-to-evidence verification | done | `tests/test_honest_verification.py`; LLM entailment only with a real model, otherwise labelled heuristic |
+| 9 | Fallback recommendation labelled | done | `tests/test_honest_verification.py` |
+| 10 | Remote Terraform state (S3 + DynamoDB) | needs-human | `infra/bootstrap/`, `infra/backend.tf`, `tests/test_infra_backend.py`; bootstrap apply + `terraform init -migrate-state` |
+| 11 | Drift-free full plan | needs-human | Password via Secrets Manager data source, `ignore_changes`, `tests/test_infra_drift.py`; create `airw/rds-master-password`, then a clean full `terraform plan` |
+| 12 | Reviewed, digest-pinned deploys | needs-human | `tests/test_ci_workflow.py`; GitHub environments and secrets |
+| 13 | HTTPS | needs-human | `tests/test_infra.py` (listeners); a domain + apply |
+| 14 | Deleting a run removes its memories | done | `tests/test_stale_and_cascade.py`, `tests/test_pg_stores.py` |
+| 15 | Reads and deletes scoped to the caller | done | `tests/test_api_auth.py` |
+| 16 | `.env.example` Bedrock ID | done | `tests/test_env_example.py` |
+| 17 | README counts and features | done | Refreshed every phase |
+| 18 | Search providers, GitHub token | needs-human | `tests/test_search_providers*.py` (mocked HTTP); real provider keys not tried |
+| 19 | CloudWatch alarms + SNS email | needs-human | `tests/test_infra_alarms.py`; apply, confirm the subscription email, see an alert arrive |
+| 20 | Dashboard as static files + browser test | done | `app/static/`, `tests/test_static_dashboard.py`, `tests/test_browser_smoke.py` (Chromium) |
+| 21 | `python_execute` sandbox escape | done | Tool unregistered; `tests/test_sandbox_escape.py` |
+| 22 | Retries replace results; evidence deduplicated | done | `tests/test_retry_dedup.py` |
+| 23 | Math agent's fixed numbers | done | `tests/test_no_fake_signal.py` |
+| 24 | GraphRAG meta-text | done | `tests/test_no_fake_signal.py` |
+| 25 | Reflection reports failed verification | done | `tests/test_no_fake_signal.py` |
+| 26 | `claude-sonnet-5` pricing | done | `tests/test_phase3.py::test_cost_computed_for_real_usage` |
+| 27 | Bounded `limit` | done | `tests/test_api_auth.py::test_limit_out_of_range_is_422` |
+| 28 | Stale jobs recovered at startup | done | `tests/test_stale_and_cascade.py` |
+| 29 | RDS encryption; plaintext secrets on disk | needs-human | `storage_encrypted = true` (`tests/test_infra.py`); applying it replaces the instance; delete the old `infra/*.tfplan` files and, after migration, the local state |
+| 30 | Postgres tests run | done | 0 skipped locally on Python 3.12; CI fails if `pgserver` is missing (`tests/test_ci_workflow.py`) |
+
+Benchmark: the script and question set exist ([Benchmark](#benchmark));
+no real numbers yet.
+
 ## Honest status: real vs. scaffold
 
 | Layer | Status |
