@@ -15,6 +15,12 @@ persist before releasing it, so two uploads in flight can't overwrite each
 other's chunks (the FAISS backend is a single pickle file). Each user has
 a quota (MAX_DOCUMENTS_PER_USER documents, MAX_CHARS_PER_USER characters
 of text), so one key can't grow the store without bound.
+
+Production should use pgvector (VECTOR_STORE_BACKEND=pgvector): the FAISS
+file lives on the container's disk and is lost on every redeploy, and its
+process lock does not cover a second ECS task. On pgvector the quota check
+and the insert run in one transaction holding a per-user advisory lock
+(VectorStore.write_lock), and a document's chunks go in all or nothing.
 """
 
 from __future__ import annotations
@@ -55,14 +61,15 @@ class DocumentStore:
     def add(self, user_id: str, filename: str, size_bytes: int, doc: ExtractedDocument) -> dict:
         with _LOCK:
             self._reload()
-            mine = self.list(user_id)
-            if len(mine) >= MAX_DOCUMENTS_PER_USER:
-                raise DocumentError(413, f"document quota reached: at most {MAX_DOCUMENTS_PER_USER} documents "
-                                         "per user; delete one first")
-            if sum(d["chars"] or 0 for d in mine) + len(doc.text) > MAX_CHARS_PER_USER:
-                raise DocumentError(413, f"storage quota reached: at most {MAX_CHARS_PER_USER:,} characters of "
-                                         "text per user; delete a document first")
-            return self._add_locked(user_id, filename, size_bytes, doc)
+            with self._store.write_lock(f"synq-documents:{user_id}"):
+                mine = self.list(user_id)
+                if len(mine) >= MAX_DOCUMENTS_PER_USER:
+                    raise DocumentError(413, f"document quota reached: at most {MAX_DOCUMENTS_PER_USER} "
+                                             "documents per user; delete one first")
+                if sum(d["chars"] or 0 for d in mine) + len(doc.text) > MAX_CHARS_PER_USER:
+                    raise DocumentError(413, f"storage quota reached: at most {MAX_CHARS_PER_USER:,} characters "
+                                             "of text per user; delete a document first")
+                return self._add_locked(user_id, filename, size_bytes, doc)
 
     def _add_locked(self, user_id: str, filename: str, size_bytes: int, doc: ExtractedDocument) -> dict:
         doc_id = uuid.uuid4().hex[:12]

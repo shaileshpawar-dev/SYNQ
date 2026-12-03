@@ -12,11 +12,14 @@ graph.py — only the factory in get_vector_store() changes.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pickle
 import re
+import threading
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from pathlib import Path
 
 import faiss
@@ -50,6 +53,13 @@ class VectorStore(ABC):
         """Every doc whose metadata[field] == value (backends may filter
         in the database instead of loading everything)."""
         return [d for d in self.all_docs() if d["metadata"].get(field) == value]
+
+    @contextlib.contextmanager
+    def write_lock(self, key: str) -> Iterator[None]:
+        """Serialises a read-check-write sequence for `key` across
+        processes. A no-op for single-process backends (callers hold a
+        process lock already); Postgres uses an advisory lock."""
+        yield
 
 
 class FaissVectorStore(VectorStore):
@@ -182,6 +192,11 @@ class PgVectorStore(VectorStore):
             )
             """
         )
+        # Phase 4 (A5): per-user listing/search and delete-by-document filter
+        # on these metadata fields; index them so they don't scan the table.
+        for field in ("user_id", "doc_id"):
+            self._conn.execute(
+                f"CREATE INDEX IF NOT EXISTS {table}_{field}_idx ON {table} ((metadata->>'{field}'))")
 
     def _embed(self, text: str):
         return self._vectorizer.transform([text]).toarray()[0].astype("float32")
@@ -194,6 +209,29 @@ class PgVectorStore(VectorStore):
             "metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding",
             (doc_id, text, json.dumps(metadata), emb),
         )
+
+    def add_many(self, items: list[tuple[str, str, dict]]) -> None:
+        """One transaction: a document is stored completely or not at all."""
+        rows = [(doc_id, text, json.dumps(metadata), self._embed(text)) for doc_id, text, metadata in items]
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            cur.executemany(
+                f"INSERT INTO {self._table} (id, text, metadata, embedding) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
+                "metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding",
+                rows,
+            )
+
+    @contextlib.contextmanager
+    def write_lock(self, key: str) -> Iterator[None]:
+        """A transaction holding pg_advisory_xact_lock(key): a second API
+        task (another ECS container) doing the same check waits here.
+        Writes inside it (add_many) become savepoints of this transaction."""
+        with self._conn.transaction():
+            self._conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
+            yield
+
+    def close(self) -> None:
+        self._conn.close()
 
     def search(self, query: str, k: int = 5) -> list[dict]:
         q_emb = self._embed(query)
@@ -232,11 +270,28 @@ def get_vector_store() -> VectorStore:
     raise NotImplementedError(f"VECTOR_STORE_BACKEND={backend} not implemented")
 
 
+_DOC_STORES: dict[str, PgVectorStore] = {}
+_DOC_STORES_LOCK = threading.Lock()
+
+
+def reset_document_vector_store_cache() -> None:
+    """Closes the cached pgvector document stores (tests, DSN changes)."""
+    with _DOC_STORES_LOCK:
+        for store in _DOC_STORES.values():
+            with contextlib.suppress(Exception):
+                store.close()
+        _DOC_STORES.clear()
+
+
 def get_document_vector_store() -> VectorStore:
     """Phase 3 (C): uploaded-document chunks live in the same kind of
     vector store as the built-in corpus (same VECTOR_STORE_BACKEND), but in
     their own namespace: a separate FAISS file or pgvector table. So the
-    corpus seeding check and the corpus agents never see them."""
+    corpus seeding check and the corpus agents never see them.
+
+    Phase 4 (A5): the pgvector store is created once per DSN and reused, so
+    each request doesn't open (and leak) its own Postgres connection. The
+    FAISS store is re-read from its file each time (that is its reload)."""
     backend = os.environ.get("VECTOR_STORE_BACKEND", "faiss")
     if backend == "faiss":
         return FaissVectorStore(persist_path="data/user_documents.pkl", lazy_index=True)
@@ -244,5 +299,9 @@ def get_document_vector_store() -> VectorStore:
         dsn = os.environ.get("POSTGRES_DSN")
         if not dsn:
             raise RuntimeError("VECTOR_STORE_BACKEND=pgvector requires POSTGRES_DSN to be set")
-        return PgVectorStore(dsn, table="user_documents")
+        with _DOC_STORES_LOCK:
+            store = _DOC_STORES.get(dsn)
+            if store is None or store._conn.closed:
+                store = _DOC_STORES[dsn] = PgVectorStore(dsn, table="user_documents")
+            return store
     raise NotImplementedError(f"VECTOR_STORE_BACKEND={backend} not implemented")

@@ -625,7 +625,14 @@ source `user_document` with the file name and chunk. The original file is
 never stored. The dashboard has a **Documents** tab. ⚠️ With the default
 FAISS backend, uploads live in each server task's local
 `data/user_documents.pkl`: on ECS they are not shared between tasks and are
-lost on redeploy. Use `VECTOR_STORE_BACKEND=pgvector` for durable uploads.
+lost on redeploy. **Production should use pgvector**
+(`VECTOR_STORE_BACKEND=pgvector`, Terraform variable
+`vector_store_backend`). On pgvector (Phase 4): one connection per
+process, indexed `user_id`/`doc_id` filters, a document's chunks are
+inserted in one transaction (all or nothing), and the quota check and
+insert hold a per-user advisory lock, so two ECS tasks can't both pass
+the quota. Tested against embedded Postgres 16 + pgvector
+(`tests/test_documents_pgvector.py`), not against RDS.
 
 ### Live progress (Server-Sent Events)
 
