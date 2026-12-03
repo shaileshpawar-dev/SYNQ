@@ -184,6 +184,22 @@ class GeminiLLM(LLM):
     # other than 429 is a real problem with the request and is not retried.
     TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
     BACKOFF_SECONDS = 2.0
+    # A server-requested wait longer than this is not transient (the free
+    # tier's daily quota answers 429 with retryDelay of hours): fail now.
+    MAX_SERVER_DELAY_SECONDS = 30.0
+
+    @staticmethod
+    def _server_retry_delay(err) -> float | None:
+        """Seconds from the error's google.rpc.RetryInfo, if it has one."""
+        details = err.details.get("error", {}).get("details", []) if isinstance(err.details, dict) else []
+        for item in details if isinstance(details, list) else []:
+            delay = item.get("retryDelay") if isinstance(item, dict) else None
+            if isinstance(delay, str) and delay.endswith("s"):
+                try:
+                    return float(delay[:-1])
+                except ValueError:
+                    return None
+        return None
 
     def complete(self, system: str, prompt: str, max_tokens: int = 1500) -> str:
         from google.genai import errors, types
@@ -201,9 +217,12 @@ class GeminiLLM(LLM):
                 )
                 break
             except errors.APIError as e:
-                if e.code not in self.TRANSIENT_STATUS or attempt == attempts:
+                server_delay = self._server_retry_delay(e)
+                if (e.code not in self.TRANSIENT_STATUS or attempt == attempts
+                        or (server_delay is not None and server_delay > self.MAX_SERVER_DELAY_SECONDS)):
                     raise  # the caller labels the fallback with this error
-                time.sleep(self.BACKOFF_SECONDS * 2 ** (attempt - 1))
+                time.sleep(server_delay if server_delay is not None
+                           else self.BACKOFF_SECONDS * 2 ** (attempt - 1))
         usage = getattr(resp, "usage_metadata", None)
         self._record_usage(
             getattr(usage, "prompt_token_count", None) or 0,

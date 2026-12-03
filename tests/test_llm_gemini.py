@@ -321,3 +321,31 @@ def test_gemini_retry_attempts_are_configurable(monkeypatch):
     with patch("app.adapters.llm.time.sleep", lambda s: None), pytest.raises(Exception):
         llm.complete("sys", "prompt")
     assert generate.call_count == 1
+
+
+def _quota_error(retry_delay: str):
+    from google.genai import errors
+
+    return errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED",
+                                              "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                                           "retryDelay": retry_delay}]}})
+
+
+def test_gemini_does_not_retry_an_exhausted_daily_quota(monkeypatch):
+    """The live run hit the free tier's 20 requests/day; Google answered 429
+    with retryDelay '79369s'. Retrying only burns the next day's quota."""
+    from google.genai import errors
+
+    llm, generate = _gemini_with(monkeypatch, _quota_error("79369s"))
+    with patch("app.adapters.llm.time.sleep", lambda s: pytest.fail("must not sleep")), \
+            pytest.raises(errors.ClientError, match="429"):
+        llm.complete("sys", "prompt")
+    assert generate.call_count == 1
+
+
+def test_gemini_honours_a_short_server_retry_delay(monkeypatch):
+    llm, generate = _gemini_with(monkeypatch, [_quota_error("7s"), _fake_gemini_response("ok")])
+    sleeps = []
+    with patch("app.adapters.llm.time.sleep", sleeps.append):
+        assert llm.complete("sys", "prompt") == "ok"
+    assert sleeps == [7.0]
