@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from abc import ABC, abstractmethod
 
 import anthropic
@@ -178,17 +179,31 @@ class GeminiLLM(LLM):
         self.model = model or os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
         self.name = f"gemini:{self.model}"
 
-    def complete(self, system: str, prompt: str, max_tokens: int = 1500) -> str:
-        from google.genai import types
+    # Statuses worth another try: rate limiting and server-side trouble
+    # (Gemini answers "503 UNAVAILABLE ... high demand" in bursts). A 4xx
+    # other than 429 is a real problem with the request and is not retried.
+    TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+    BACKOFF_SECONDS = 2.0
 
-        resp = self._client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system,
-                max_output_tokens=max_tokens,
-            ),
-        )
+    def complete(self, system: str, prompt: str, max_tokens: int = 1500) -> str:
+        from google.genai import errors, types
+
+        attempts = max(1, int(os.environ.get("GEMINI_RETRY_ATTEMPTS", "3")))
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = self._client.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system,
+                        max_output_tokens=max_tokens,
+                    ),
+                )
+                break
+            except errors.APIError as e:
+                if e.code not in self.TRANSIENT_STATUS or attempt == attempts:
+                    raise  # the caller labels the fallback with this error
+                time.sleep(self.BACKOFF_SECONDS * 2 ** (attempt - 1))
         usage = getattr(resp, "usage_metadata", None)
         self._record_usage(
             getattr(usage, "prompt_token_count", None) or 0,
