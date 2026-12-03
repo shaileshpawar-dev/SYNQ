@@ -1241,7 +1241,8 @@ app/
               # graph store (NetworkX/Neo4j) / memory store (SQLite/Postgres) / trace store / job store
   tools/      # Tool registry: calculator, sql_execute, vector_search (python_execute exists but is unregistered — see Security),
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
-  api/        # FastAPI app + HTML observability dashboard
+  api/        # FastAPI app (dashboard.py serves the page below)
+  static/     # the dashboard: index.html, app.css, app.js (served at /dashboard and /static/)
 tests/        # pytest suite — 726 passed, 0 skipped on Python 3.12 (see "Dev environment notes");
               # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a

@@ -285,7 +285,9 @@ def test_dashboard_serves_control_center_page(client):
     resp = client.get("/dashboard")
     assert resp.status_code == 200
     assert "SYNQ" in resp.text
-    assert "/runs" in resp.text  # fetches real data, doesn't hardcode any
+    # Phase 4 (#20): the page's code is now /static/app.js, linked from it.
+    assert "/static/app.js" in resp.text
+    assert "/runs" in client.get("/static/app.js").text  # fetches real data, doesn't hardcode any
 
 
 def test_root_redirects_to_dashboard(client):

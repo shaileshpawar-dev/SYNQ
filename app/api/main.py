@@ -43,7 +43,8 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.adapters.document_store import get_document_store
@@ -57,7 +58,7 @@ from app.adapters.job_store import (
 from app.adapters.llm import describe_configured_llm, get_llm  # noqa: F401  (get_llm: patched by tests)
 from app.adapters.memory_store import get_memory_store
 from app.adapters.trace_store import get_trace_store
-from app.api.dashboard import DASHBOARD_HTML
+from app.api.dashboard import INDEX_HTML, STATIC_DIR
 from app.api.security import (
     ADMIN_NAME,
     Caller,
@@ -691,6 +692,9 @@ class _RejectOversizedUploads:
 
 app.add_middleware(_RejectOversizedUploads)
 
+# Review item #20: the dashboard's CSS/JS are plain files under app/static/.
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
 
 @app.get("/documents")
 def list_documents(caller: Caller = Depends(require_api_key)) -> list[dict]:
@@ -710,12 +714,13 @@ def delete_document(doc_id: str, caller: Caller = Depends(require_api_key)) -> R
     return Response(status_code=204)
 
 
-@app.get("/dashboard", response_class=HTMLResponse)
-def dashboard() -> str:
+@app.get("/dashboard", response_class=FileResponse)
+def dashboard() -> FileResponse:
     """SYNQ research control center — run summary, pipeline stage flow,
     task/agent graph, tool calls, evidence (with derived support/
     contradiction stance), verification, memory, performance, and the
     final report. Every section renders data the API already returns
     for real (see app/api/dashboard.py); nothing here is fabricated for
-    visual effect. Server is the source of truth; this is a thin client."""
-    return DASHBOARD_HTML
+    visual effect. Server is the source of truth; this is a thin client.
+    The page is app/static/index.html (review item #20)."""
+    return FileResponse(INDEX_HTML, media_type="text/html")
