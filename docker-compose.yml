@@ -1,17 +1,14 @@
-# NOTE: this compose file has not been run in the build sandbox (no Docker
-# daemon / no root there) — it's written correctly against documented image
-# APIs but hasn't been execution-verified as a *compose stack*. The
-# PgVectorStore/PostgresMemoryStore adapters it would connect to HAVE been
-# execution-verified, just against an embedded Postgres (pgserver) rather
-# than this actual container — see tests/test_phase4.py and the README's
-# status table. Run `docker compose up --build` locally or in CI to
-# validate the container wiring itself before relying on it.
+# SYNQ: app + Postgres/pgvector. Verified on 3 Dec 2026 (Docker Desktop
+# 29.7.2, Compose v5.4.0) with every store on Postgres:
 #
-# Set VECTOR_STORE_BACKEND/MEMORY_STORE_BACKEND to pgvector/postgres below
-# to actually use the postgres service instead of the app's local FAISS/
-# SQLite files. GraphRAG still defaults to the real local NetworkX graph;
-# Neo4jGraphStore (GRAPH_STORE_BACKEND=neo4j) is written but unverified
-# against this neo4j service specifically.
+#   docker compose --env-file .env --env-file .env.compose up --build -d
+#
+# (.env.compose is a copy of .env.compose.example.) Runs, reports and
+# uploaded documents survived `docker compose down` + `up`;
+# see reports/local-run-report.md. Without .env.compose the app keeps its
+# local FAISS/SQLite files in the app-data volume. GraphRAG uses the local
+# NetworkX graph; Neo4jGraphStore (GRAPH_STORE_BACKEND=neo4j, the "graph"
+# profile below) is written but still unverified against this service.
 
 services:
   app:
