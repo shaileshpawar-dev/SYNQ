@@ -50,19 +50,31 @@ $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $OutLog = Join-Path $LogDir "uvicorn-$Stamp.out.log"
 $ErrLog = Join-Path $LogDir "uvicorn-$Stamp.err.log"
 
-$Proc = Start-Process -FilePath $Python `
-    -ArgumentList @("-m", "uvicorn", "app.api.main:app", "--host", "127.0.0.1", "--port", "$Port") `
-    -WorkingDirectory $Root -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog `
-    -WindowStyle Hidden -PassThru
-$Proc.Id | Set-Content (Join-Path $LogDir "uvicorn.pid")
+# Started through WMI (Win32_Process.Create), not Start-Process: a child of
+# this script would share its job object and console, so a launcher that
+# kills its process tree on exit (some terminals, IDE task runners, agent
+# harnesses) would take the server down with it. cmd.exe does the log
+# redirection.
+$Uvicorn = "`"$Python`" -m uvicorn app.api.main:app --host 127.0.0.1 --port $Port"
+$CommandLine = "cmd.exe /d /c `"$Uvicorn 1>`"$OutLog`" 2>`"$ErrLog`"`""
+$Startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+$Created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = $CommandLine; CurrentDirectory = $Root; ProcessStartupInformation = $Startup }
+if ($Created.ReturnValue -ne 0) {
+    Write-Host "Could not start uvicorn (Win32_Process.Create returned $($Created.ReturnValue))." -ForegroundColor Red
+    exit 1
+}
+$Launcher = $Created.ProcessId
 
 $Url = "http://localhost:$Port"
 $Healthy = $false
 for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
-    if ($Proc.HasExited) { break }
+    if (-not (Get-Process -Id $Launcher -ErrorAction SilentlyContinue)) { break }
     try {
-        $Health = Invoke-RestMethod "$Url/health" -TimeoutSec 2
+        # 127.0.0.1, not localhost: uvicorn listens on IPv4 only, and
+        # PowerShell 5.1 tries ::1 first and times out on every attempt.
+        $Health = Invoke-RestMethod "http://127.0.0.1:$Port/health" -TimeoutSec 2
         $Healthy = $true
         break
     } catch { }
@@ -73,10 +85,16 @@ if (-not $Healthy) {
     exit 1
 }
 
+# The venv python.exe is a launcher that starts the real interpreter as a
+# child, so record the process that actually owns the port.
+$ServerPid = (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess
+if (-not $ServerPid) { $ServerPid = $Launcher }
+$ServerPid | Set-Content (Join-Path $LogDir "uvicorn.pid")
+
 Write-Host ""
-Write-Host "SYNQ is running: $Url (process $($Proc.Id))" -ForegroundColor Green
+Write-Host "SYNQ is running: $Url (process $ServerPid)" -ForegroundColor Green
 Write-Host "  LLM backend: $($Health.llm_backend)  active: $($Health.active_llm)  key present: $($Health.credentials_present)"
 Write-Host "  Logs: $OutLog"
 Write-Host "        $ErrLog"
-Write-Host "  Stop: Stop-Process -Id $($Proc.Id)"
+Write-Host "  Stop: Stop-Process -Id $ServerPid"
 if (-not $NoBrowser) { Start-Process "$Url/dashboard" }
