@@ -65,6 +65,7 @@ def _reset_rate_limiter():
 
 
 def pytest_configure(config) -> None:
+    config.addinivalue_line("markers", "browser: real-browser smoke test (Playwright); run with -m browser")
     _make_hermetic()
     # #30: CI sets SYNQ_REQUIRE_PGSERVER=1 so a missing pgserver fails the run
     # instead of silently skipping every Postgres adapter test.
@@ -148,3 +149,18 @@ def wait_for_completion(client, run_id: str, timeout: float = 20.0) -> dict:
             return body
         time.sleep(0.05)
     raise TimeoutError(f"run {run_id} did not reach a terminal status within {timeout}s")
+
+
+# Phase 4 A4 (#20): the real-browser smoke test (tests/test_browser_smoke.py)
+# needs Playwright + Chromium and a live server, so it runs only when asked
+# for with `pytest -m browser` (its own CI job), never in the default suite.
+BROWSER_SKIP_REASON = "browser smoke test: runs only with `pytest -m browser` (separate CI job)"
+
+
+def pytest_collection_modifyitems(config, items) -> None:
+    if "browser" in (config.getoption("markexpr") or ""):
+        return
+    skip = pytest.mark.skip(reason=BROWSER_SKIP_REASON)
+    for item in items:
+        if "browser" in item.keywords:
+            item.add_marker(skip)

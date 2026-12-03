@@ -61,3 +61,19 @@ def test_no_unescaped_innerhtml():
     assignments = re.findall(r"\.innerHTML\s*=\s*(.+?);", js)
     assert assignments == ["renderMarkdown(r.final_report_markdown)"]
     assert "outerHTML" not in js and "insertAdjacentHTML" not in js and "document.write" not in js
+
+
+def test_browser_smoke_test_has_its_own_ci_job():
+    import yaml
+
+    root = STATIC.parent.parent
+    wf = yaml.safe_load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    job = wf["jobs"]["browser-smoke"]
+    runs = "\n".join(s.get("run", "") for s in job["steps"])
+    assert "playwright install --with-deps chromium" in runs
+    assert "pytest tests -m browser" in runs
+    # The default suite skips it (tests/conftest.py), so the test job doesn't need a browser.
+    assert "-m browser" not in "\n".join(s.get("run", "") for s in wf["jobs"]["test"]["steps"])
+    dev = (root / "requirements-dev.txt").read_text(encoding="utf-8")
+    assert "playwright==" in dev
+    assert "playwright" not in (root / "requirements.txt").read_text(encoding="utf-8")  # dev only

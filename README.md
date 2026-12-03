@@ -882,9 +882,11 @@ Tracked honestly rather than left implicit:
   verify that in this environment.
 - **Search providers, MCP server, dashboard (Phase 3)**: the provider
   adapters and the MCP tools are tested against mocked HTTP only (no
-  real provider key, no MCP client connected). The new dashboard parts
-  (documents, live events, export buttons, plan review) pass
-  `node --check`, but no browser was used to click through them.
+  real provider key, no MCP client connected). The dashboard parts
+  (documents, live events, export buttons, plan review) are now driven
+  in headless Chromium by `tests/test_browser_smoke.py` (Phase 4, run
+  with `pytest -m browser`; needs `python -m playwright install
+  chromium`), against the app in stub mode only.
 - **Reranking**: still lexical (BM25-style), not a neural cross-
   encoder — disclosed via the reranker's own inspectable `signals`
   dict, not hidden behind a generic score.

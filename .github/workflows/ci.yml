@@ -43,6 +43,33 @@ jobs:
           # the Postgres adapter tests always run on Linux/3.12.
           SYNQ_REQUIRE_PGSERVER: "1"
 
+  # Review item #20: real-browser smoke test of the dashboard (Playwright +
+  # headless Chromium against the app in stub mode). Hermetic like the
+  # suite: tests/browser_server.py refuses non-loopback connections.
+  browser-smoke:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Install Chromium for Playwright
+        run: python -m playwright install --with-deps chromium
+
+      - name: Browser smoke test
+        run: pytest tests -m browser -q -rs
+        env:
+          LLM_BACKEND: offline-baseline
+          ANTHROPIC_API_KEY: ""
+          GEMINI_API_KEY: ""
+
   docker-build:
     runs-on: ubuntu-latest
     needs: test
