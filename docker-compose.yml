@@ -17,18 +17,23 @@ services:
   app:
     build: .
     ports:
-      - "8000:8000"
+      - "${SYNQ_PORT:-8000}:8000"
     environment:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      # Store backends. VECTOR_STORE_BACKEND also selects the uploaded-
+      # document store (pgvector table user_documents). Durable Postgres
+      # settings: see .env.compose.example.
       - VECTOR_STORE_BACKEND=${VECTOR_STORE_BACKEND:-faiss}
       - MEMORY_STORE_BACKEND=${MEMORY_STORE_BACKEND:-sqlite}
+      - JOB_STORE_BACKEND=${JOB_STORE_BACKEND:-sqlite}
+      - TRACE_STORE_BACKEND=${TRACE_STORE_BACKEND:-sqlite}
       - GRAPH_STORE_BACKEND=${GRAPH_STORE_BACKEND:-networkx}
       # Same default as infra/main.tf (llm_backend) and app/adapters/llm.py:
       # anthropic. Set LLM_BACKEND=gemini + GEMINI_API_KEY in .env to switch.
       - LLM_BACKEND=${LLM_BACKEND:-anthropic}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.6-flash}
-      - POSTGRES_DSN=postgresql://airw:${POSTGRES_PASSWORD:-airw_dev_only}@postgres:5432/airw
+      - POSTGRES_DSN=${POSTGRES_DSN:-postgresql://airw:${POSTGRES_PASSWORD:-airw_dev_only}@postgres:5432/airw}
       - NEO4J_URI=bolt://neo4j:7687
       - NEO4J_PASSWORD=${NEO4J_PASSWORD:-airw_dev_only}
       - MAX_VERIFICATION_LOOPS=2
@@ -50,7 +55,8 @@ services:
     volumes:
       - app-data:/app/data
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 30s
@@ -64,12 +70,20 @@ services:
       - POSTGRES_USER=airw
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-airw_dev_only}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airw -d airw"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
+  # Optional: only started with `docker compose --profile graph up`.
+  # GRAPH_STORE_BACKEND=neo4j is still unverified against it.
   neo4j:
     image: neo4j:5-community
+    profiles: ["graph"]
     environment:
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-airw_dev_only}
     ports:
