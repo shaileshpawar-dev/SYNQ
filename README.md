@@ -25,7 +25,70 @@ service; nothing here is claimed without saying which is true. See
 not done"](#whats-still-not-done) for the full breakdown.
 
 **At a glance:**
-[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector + Neo4j) verified locally · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [784 tests passing](#verified-locally), 0 failed (3 browser tests run in their own job; Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · [your own documents, live progress, Markdown/Word/PDF export, plan approval and an MCP server](#your-documents-live-progress-export-plan-mode-and-mcp-phase-3) · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+[Docker Compose](#quickstart-docker-compose-verified) (app + Postgres/pgvector; Neo4j optional) verified locally, [runs survive `down` + `up`](#run-locally-5-minutes) · a real [AWS ECS Fargate deployment](#aws-deployment-ecs-fargate) (ECS + RDS Postgres + ALB + CloudWatch, provisioned by Terraform) is live and healthy in `ap-south-1` · live [Google Gemini](#llm-providers) reasoning verified in Docker/Compose · [819 tests passing](#verified-locally), 0 failed (3 browser tests run in their own job; Python 3.12, hermetic: no network, no paid API calls), [Ruff](https://docs.astral.sh/ruff/) clean · [your own documents, live progress, Markdown/Word/PDF export, plan approval and an MCP server](#your-documents-live-progress-export-plan-mode-and-mcp-phase-3) · 8-metric [evaluation layer](#architecture-current) (faithfulness, hallucination rate, citation accuracy, retrieval quality, planning efficiency, tool-usage quality, cost, latency) · deterministic [context-selection optimization](#performance-optimization) cutting reasoning input tokens by 42% · a real, proven [clustering-nondeterminism bug](#release-readiness-audit) plus a stored-XSS and other findings closed with regression tests.
+
+## Run locally (5 minutes)
+
+Every command here was run on Windows 11 on 3 Dec 2026 (PowerShell,
+Python 3.12, Docker Desktop 29.7.2). Results, including what failed:
+[`reports/local-run-report.md`](reports/local-run-report.md).
+
+**1. Keys.** Copy `.env.example` to `.env` and set `LLM_BACKEND=gemini`,
+`GEMINI_API_KEY`, `SYNQ_API_KEYS=yourname:<random>,second:<random>` and a
+different `SYNQ_ADMIN_API_KEY`. Check them without showing any value:
+
+```powershell
+.venv312\Scripts\python scripts\key_status.py
+```
+
+**2a. Native (no Docker).** Needs `.venv312` with `requirements-dev.txt`.
+Uses local SQLite/FAISS/NetworkX files under `data\`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run-local.ps1
+```
+
+It checks the venv and keys, starts uvicorn in the background (logs in
+`reports\local-logs\`), waits for `/health` and opens the dashboard. Add
+`-Port 8010` if 8000 is taken. Stop it with the `Stop-Process` line it prints.
+
+**2b. Docker Compose, every store on Postgres/pgvector (durable).**
+
+```powershell
+Copy-Item .env.compose.example .env.compose
+docker compose --env-file .env --env-file .env.compose up --build -d
+```
+
+Set `SYNQ_PORT` / `POSTGRES_HOST_PORT` in `.env.compose` if 8000 or 5432
+is taken. `docker compose down` keeps the data; `down -v` deletes it.
+
+**3. Smoke test** (10 PASS/FAIL checks; each full run makes up to 3 real
+research runs):
+
+```powershell
+.venv312\Scripts\python scripts\smoke_local.py --base-url http://127.0.0.1:8000
+```
+
+Use `127.0.0.1`, not `localhost`: uvicorn listens on IPv4 only. Gemini's free
+tier allows 20 requests a day per model, and a research run makes several,
+so a few runs use it up. After that, runs complete on the labelled
+`template:deterministic` fallback and checks 3 and 10 fail.
+
+**4. Claude Desktop (MCP).** Add this to
+`%APPDATA%\Claude\claude_desktop_config.json` (use your own paths and one
+of your `SYNQ_API_KEYS` keys), then fully quit and restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "synq": {
+      "command": "C:\\path\\to\\airw\\.venv312\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\airw\\app\\mcp_server.py"],
+      "env": {"SYNQ_API_URL": "http://127.0.0.1:8000", "SYNQ_API_KEY": "<your key>"}
+    }
+  }
+}
+```
 
 ## Quickstart (Docker Compose, verified)
 
@@ -39,7 +102,8 @@ cp .env.example .env
 # and set SYNQ_API_KEYS / SYNQ_ADMIN_API_KEY (write routes fail closed without them)
 
 docker compose up --build
-# starts three services: app (port 8000), postgres/pgvector (5432), neo4j (7474/7687)
+# starts two services: app (port 8000) and postgres/pgvector (5432);
+# neo4j (7474/7687) starts only with `docker compose --profile graph up`
 
 curl localhost:8000/health
 # {"status": "ok", "active_llm": "gemini:gemini-3.6-flash"}
@@ -56,7 +120,8 @@ open http://localhost:8000/dashboard           # live run inspector
 ```
 
 `docker compose up --build` was run for real on this project — the app
-image builds, all three services pass their healthchecks, and a real
+image builds, all three services (Neo4j is now behind the `graph`
+profile) passed their healthchecks, and a real
 `POST /research` run with `LLM_BACKEND=gemini` produced a genuine
 Gemini-generated report (`reasoning_model_used =
 "gemini:gemini-3.6-flash"`, non-zero `cost_usd`). See ["Verified
@@ -78,7 +143,7 @@ check `reasoning_model_used` in the response
 Neo4j aren't required this way — the app defaults to local
 FAISS/SQLite/NetworkX storage.
 
-Run tests: `pytest tests -q -rs` — **784 passed, 3 skipped** on Python
+Run tests: `pytest tests -q -rs` — **819 passed, 3 skipped** on Python
 3.12 (the 3 skips are the browser smoke test, which runs only with
 `pytest -m browser`: 3 passed in headless Chromium; it is CI's separate
 `browser-smoke` job) (CI's version; on Python 3.13 the embedded-Postgres tests skip
@@ -913,7 +978,7 @@ Run for real in this environment, not assumed from code review:
   container).
 - The context-selection optimization's before/after benchmark above —
   two live Gemini runs, same query, same deployment.
-- `pytest tests -q -rs` (Python 3.12) — **784 passed, 3 skipped** (the
+- `pytest tests -q -rs` (Python 3.12) — **819 passed, 3 skipped** (the
   browser test, run separately: `pytest -m browser`, 3 passed), with
   no network access and no provider keys.
 - `ruff check app tests` — clean.
@@ -1343,7 +1408,7 @@ app/
               # documentation_search, graph_search, memory_search, github_search, arxiv_search, web_search
   api/        # FastAPI app (dashboard.py serves the page below)
   static/     # the dashboard: index.html, app.css, app.js (served at /dashboard and /static/)
-tests/        # pytest suite — 784 passed, 3 skipped (browser, see -m browser) on Python 3.12 (see "Dev environment notes");
+tests/        # pytest suite — 819 passed, 3 skipped (browser, see -m browser) on Python 3.12 (see "Dev environment notes");
               # hermetic: no network, no Docker/cloud services or provider keys required
 infra/        # Terraform for ECS/RDS/ALB/CloudWatch/Bedrock IAM — fully applied against a
               # real AWS account (see "AWS deployment"), not just validated

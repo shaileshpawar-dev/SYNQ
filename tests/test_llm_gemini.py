@@ -251,3 +251,101 @@ def test_reasoning_logs_the_real_exception_on_llm_failure(caplog):
     assert "404" in caplog.text or "NOT_FOUND" in caplog.text, \
         "the real exception must be logged, not silently swallowed"
     assert "RuntimeError" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Transient-error retry (local-run prompt, Mode A smoke check 3)
+# ---------------------------------------------------------------------------
+# The live smoke run on 3 Dec 2026 got "503 UNAVAILABLE ... high demand" on
+# every Gemini call and each run fell back to the deterministic template:
+# complete() made exactly one attempt. Transient statuses are now retried a
+# bounded number of times with backoff; real client errors are not.
+
+def _api_error(code: int, status: str):
+    from google.genai import errors
+
+    cls = errors.ServerError if code >= 500 else errors.ClientError
+    return cls(code, {"error": {"code": code, "message": "x", "status": status}})
+
+
+def _gemini_with(monkeypatch, side_effect):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.delenv("GEMINI_RETRY_ATTEMPTS", raising=False)
+    with patch("google.genai.Client") as mock_client_cls:
+        llm = GeminiLLM()
+    generate = mock_client_cls.return_value.models.generate_content
+    generate.side_effect = side_effect
+    return llm, generate
+
+
+def test_gemini_retries_a_transient_503_then_succeeds(monkeypatch):
+    llm, generate = _gemini_with(monkeypatch, [_api_error(503, "UNAVAILABLE"), _api_error(503, "UNAVAILABLE"),
+                                               _fake_gemini_response("ok")])
+    sleeps = []
+    with patch("app.adapters.llm.time.sleep", sleeps.append):
+        assert llm.complete("sys", "prompt") == "ok"
+    assert generate.call_count == 3
+    assert sleeps == [2.0, 4.0]
+
+
+@pytest.mark.parametrize("code, status", [(429, "RESOURCE_EXHAUSTED"), (500, "INTERNAL"), (504, "DEADLINE_EXCEEDED")])
+def test_gemini_retries_every_transient_status(monkeypatch, code, status):
+    llm, generate = _gemini_with(monkeypatch, [_api_error(code, status), _fake_gemini_response("ok")])
+    with patch("app.adapters.llm.time.sleep", lambda s: None):
+        assert llm.complete("sys", "prompt") == "ok"
+    assert generate.call_count == 2
+
+
+def test_gemini_gives_up_after_the_bounded_attempts_and_raises_the_real_error(monkeypatch):
+    from google.genai import errors
+
+    llm, generate = _gemini_with(monkeypatch, _api_error(503, "UNAVAILABLE"))
+    with patch("app.adapters.llm.time.sleep", lambda s: None), pytest.raises(errors.ServerError, match="503"):
+        llm.complete("sys", "prompt")
+    assert generate.call_count == 3  # default GEMINI_RETRY_ATTEMPTS
+
+
+def test_gemini_does_not_retry_a_client_error(monkeypatch):
+    from google.genai import errors
+
+    llm, generate = _gemini_with(monkeypatch, _api_error(400, "INVALID_ARGUMENT"))
+    with patch("app.adapters.llm.time.sleep", lambda s: pytest.fail("must not sleep")), \
+            pytest.raises(errors.ClientError):
+        llm.complete("sys", "prompt")
+    assert generate.call_count == 1
+
+
+def test_gemini_retry_attempts_are_configurable(monkeypatch):
+    llm, generate = _gemini_with(monkeypatch, _api_error(503, "UNAVAILABLE"))
+    monkeypatch.setenv("GEMINI_RETRY_ATTEMPTS", "1")
+    with patch("app.adapters.llm.time.sleep", lambda s: None), pytest.raises(Exception):
+        llm.complete("sys", "prompt")
+    assert generate.call_count == 1
+
+
+def _quota_error(retry_delay: str):
+    from google.genai import errors
+
+    return errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED",
+                                              "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                                           "retryDelay": retry_delay}]}})
+
+
+def test_gemini_does_not_retry_an_exhausted_daily_quota(monkeypatch):
+    """The live run hit the free tier's 20 requests/day; Google answered 429
+    with retryDelay '79369s'. Retrying only burns the next day's quota."""
+    from google.genai import errors
+
+    llm, generate = _gemini_with(monkeypatch, _quota_error("79369s"))
+    with patch("app.adapters.llm.time.sleep", lambda s: pytest.fail("must not sleep")), \
+            pytest.raises(errors.ClientError, match="429"):
+        llm.complete("sys", "prompt")
+    assert generate.call_count == 1
+
+
+def test_gemini_honours_a_short_server_retry_delay(monkeypatch):
+    llm, generate = _gemini_with(monkeypatch, [_quota_error("7s"), _fake_gemini_response("ok")])
+    sleeps = []
+    with patch("app.adapters.llm.time.sleep", sleeps.append):
+        assert llm.complete("sys", "prompt") == "ok"
+    assert sleeps == [7.0]

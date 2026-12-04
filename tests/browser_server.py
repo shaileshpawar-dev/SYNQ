@@ -5,7 +5,10 @@ test-only API keys, no provider credentials, and every non-loopback socket
 connection or DNS lookup refused. Run from a scratch working directory so
 the SQLite/FAISS files it writes stay out of the repo.
 
-    python tests/browser_server.py PORT
+    python tests/browser_server.py PORT [--rate-limit COUNT/SECONDS]
+
+Also used by scripts/smoke_local.py for its rate-limit check, so that check
+spends no real model calls.
 """
 
 from __future__ import annotations
@@ -48,6 +51,10 @@ def main() -> None:
     from tests.conftest import _make_hermetic  # same env as the suite
 
     _make_hermetic()
+    # Optional: `--rate-limit 5/600` for scripts/smoke_local.py's rate-limit
+    # check, which needs the real limit instead of the suite's generous one.
+    if "--rate-limit" in sys.argv:
+        os.environ["SYNQ_RATE_LIMIT"] = sys.argv[sys.argv.index("--rate-limit") + 1]
     _block_network()
     import uvicorn
 
